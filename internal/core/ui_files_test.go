@@ -1,6 +1,8 @@
 package core
 
 import (
+	"archive/zip"
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -391,5 +393,73 @@ func TestFilesPlanModeKeepsReadOnlyFeaturesAndBlocksWrites(t *testing.T) {
 	h.tap("files:del:" + strings.TrimPrefix(callbackFor(t, h.ch.last(), "files:copy:"), "files:copy:"))
 	if _, err := os.Stat(filepath.Join(root, "main.go")); err != nil {
 		t.Fatal("forged delete must not work in plan mode")
+	}
+}
+
+func TestFilesMoveCopyDuplicateUnzipSortFlows(t *testing.T) {
+	h, root := filesHarness(t)
+	h.tap("files:d:0")
+	h.tap("files:f:" + idOf(t, h, "main.go"))
+
+	h.tap(callbackFor(t, h.ch.last(), "files:dup:"))
+	if _, err := os.Stat(filepath.Join(root, "main copy.go")); err != nil {
+		t.Fatalf("duplicate missing: %v", err)
+	}
+	h.tap("files:d:0")
+	h.tap("files:f:" + idOf(t, h, "main.go"))
+	h.tap(callbackFor(t, h.ch.last(), "files:cpto:"))
+	h.tap("src/")
+	if _, err := os.Stat(filepath.Join(root, "src", "main.go")); err != nil {
+		t.Fatalf("copy missing: %v", err)
+	}
+	h.tap("files:d:0")
+	h.tap("files:f:" + idOf(t, h, "main.go"))
+	h.tap(callbackFor(t, h.ch.last(), "files:mv:"))
+	h.tap("moved/main_renamed.go")
+	if _, err := os.Stat(filepath.Join(root, "moved", "main_renamed.go")); err != nil {
+		t.Fatalf("move missing: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "main.go")); !os.IsNotExist(err) {
+		t.Fatal("moved file should be gone from the old place")
+	}
+
+	// unzip via document upload; text while waiting keeps the prompt
+	h.tap("files:unzip:0")
+	h.tap("words")
+	if h.e.ui.get() == nil || !strings.Contains(h.ch.last().Text, "Send a .zip") {
+		t.Fatalf("reminder:\n%s", h.ch.last().Text)
+	}
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, _ := zw.Create("pack/inner.txt")
+	w.Write([]byte("zipped"))
+	zw.Close()
+	h.say2(channel.Message{Text: "[File: p.zip]", Attachments: []transport.Attachment{{Filename: "p.zip", Data: buf.Bytes()}}})
+	if b, err := os.ReadFile(filepath.Join(root, "pack", "inner.txt")); err != nil || string(b) != "zipped" {
+		t.Fatalf("unzip failed: %q %v", b, err)
+	}
+	h.tap(callbackFor(t, h.ch.last(), "files:undo:"))
+	if _, err := os.Stat(filepath.Join(root, "pack", "inner.txt")); !os.IsNotExist(err) {
+		t.Fatal("undo should remove extracted files")
+	}
+
+	// sort + dotfiles toggles re-render the folder
+	h.tap("files:d:0")
+	h.tap("files:sort:0")
+	if !strings.Contains(h.ch.last().Text, "sorted by size") {
+		t.Fatalf("sort:\n%s", h.ch.last().Text)
+	}
+	h.tap("files:hid:0")
+	if !strings.Contains(h.ch.last().Text, "dotfiles hidden") {
+		t.Fatalf("hide:\n%s", h.ch.last().Text)
+	}
+}
+
+func TestFilesCommandLineJump(t *testing.T) {
+	h, root := filesHarness(t)
+	os.WriteFile(filepath.Join(root, "long.txt"), []byte(strings.Repeat("row\n", 30)), 0o644)
+	h.cmd(channel.CmdFiles, "long.txt:10")
+	if !strings.Contains(h.ch.last().Text, "7│ row") {
+		t.Fatalf("jump:\n%s", h.ch.last().Text)
 	}
 }

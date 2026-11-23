@@ -157,6 +157,14 @@ func (e *Engine) wizardFiles(ctx context.Context, msg channel.Message, w *uiWiza
 			return true
 		}
 		res = fm.SubmitUpload(id, ups, opts)
+	case filemgr.WizardUnzip:
+		if len(msg.Attachments) == 0 {
+			p := fm.Handle(filemgr.Action{Kind: filemgr.KindUnzip, ID: id}, opts)
+			p.Screen.Text = "⚠️ Send a .zip file as a document.\n\n" + p.Screen.Text
+			e.applyFilesResult(ctx, msg, p)
+			return true
+		}
+		res = fm.SubmitUnzip(id, msg.Attachments[0].Data, opts)
 	case filemgr.WizardDoc:
 		if len(msg.Attachments) == 0 {
 			p := fm.Handle(filemgr.Action{Kind: filemgr.KindGetDoc, ID: id}, opts)

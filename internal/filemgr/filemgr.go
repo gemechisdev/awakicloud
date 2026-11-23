@@ -64,6 +64,9 @@ type Manager struct {
 	undoSeq int
 
 	recent []string // recently opened files this session (newest first)
+
+	sortBy  string // folder sort: name | size | time (session)
+	hideDot bool   // hide dotfiles in folder listings (session)
 }
 
 // New returns an empty manager. Call SetRoot before use.

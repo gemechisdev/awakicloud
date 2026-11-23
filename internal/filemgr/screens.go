@@ -76,6 +76,11 @@ func (m *Manager) Open(rel string, opts Options) Result {
 		abs = filepath.Join(root, abs)
 	}
 	if err := checkInside(root, abs); err != nil {
+		if err == ErrNotFound {
+			if r, ok := m.openLineJump(abs, opts); ok {
+				return r
+			}
+		}
 		return errResult(err)
 	}
 	st, err := os.Stat(abs)
@@ -87,6 +92,31 @@ func (m *Manager) Open(rel string, opts Options) Result {
 		return Result{Screen: m.Dir(id, 0, opts)}
 	}
 	return Result{Screen: m.File(id, 0, opts)}
+}
+
+// openLineJump handles "path:120": the numbered view a few lines above 120.
+func (m *Manager) openLineJump(abs string, opts Options) (Result, bool) {
+	i := strings.LastIndexByte(abs, ':')
+	if i <= 0 {
+		return Result{}, false
+	}
+	n, err := parseNum(abs[i+1:])
+	if err != nil {
+		return Result{}, false
+	}
+	file := abs[:i]
+	if checkInside(m.Root(), file) != nil {
+		return Result{}, false
+	}
+	if st, err := os.Stat(file); err != nil || st.IsDir() {
+		return Result{}, false
+	}
+	opts.Numbers = true
+	start := n - 3
+	if start < 1 {
+		start = 1
+	}
+	return Result{Screen: m.File(m.touch(file), start, opts)}, true
 }
 
 // Handle executes a parsed callback.
@@ -129,6 +159,25 @@ func (m *Manager) Handle(a Action, opts Options) Result {
 			return errResult(fmt.Errorf("file is %s — over Telegram's %s upload limit", HumanSize(st.Size()), HumanSize(MaxSendBytes)))
 		}
 		return Result{NoScreen: true, SendPath: abs, SendCaption: m.Rel(abs)}
+	case KindSort:
+		m.mu.Lock()
+		switch m.sortBy {
+		case "", "name":
+			m.sortBy = "size"
+		case "size":
+			m.sortBy = "time"
+		default:
+			m.sortBy = "name"
+		}
+		m.mu.Unlock()
+		return Result{Screen: m.Dir(a.ID, 0, opts)}
+	case KindHidden:
+		m.mu.Lock()
+		m.hideDot = !m.hideDot
+		m.mu.Unlock()
+		return Result{Screen: m.Dir(a.ID, 0, opts)}
+	case KindDup:
+		return Result{Screen: m.SubmitDuplicate(a.ID, opts).Screen}
 	case KindSearch: // read-only features stay available in plan mode
 		return m.prompt(a)
 	case KindRecent:
@@ -160,7 +209,7 @@ func (m *Manager) Handle(a Action, opts Options) Result {
 		}
 		opts.Notice = b.String()
 		return Result{Screen: m.Dir(0, 0, opts)}
-	case KindNewDir, KindNewFile, KindRename, KindUpload, KindReplace, KindPatch, KindLines, KindGetDoc:
+	case KindNewDir, KindNewFile, KindRename, KindUpload, KindReplace, KindPatch, KindLines, KindGetDoc, KindMove, KindCopyTo, KindUnzip:
 		if !opts.AllowWrite {
 			opts.Notice = "🔒 Creating and renaming are disabled in plan mode."
 			return Result{Screen: m.File(a.ID, 0, opts)}
@@ -218,7 +267,10 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 	if !st.IsDir() {
 		return m.File(id, 0, opts)
 	}
-	l, err := ListDir(root, abs)
+	m.mu.Lock()
+	lopts := ListOpts{Sort: m.sortBy, HideDot: m.hideDot}
+	m.mu.Unlock()
+	l, err := ListDirOpts(root, abs, lopts)
 	if err != nil {
 		return ErrorScreen(fmt.Errorf("cannot read directory: %w", err))
 	}
@@ -255,6 +307,12 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		}
 		if pages > 1 {
 			meta += fmt.Sprintf(" · page %d/%d", page+1, pages)
+		}
+		if lopts.Sort == "size" || lopts.Sort == "time" {
+			meta += " · sorted by " + lopts.Sort
+		}
+		if lopts.HideDot {
+			meta += " · dotfiles hidden"
 		}
 		b.WriteString(meta + "\n\n")
 		for _, e := range visible {
@@ -301,6 +359,17 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		{Text: "📦 ZIP", CallbackData: cbSimple(KindZip, self)},
 		{Text: "🕘 Recent", CallbackData: cbSimple(KindRecent, 0)},
 	})
+	sortLabel, hideLabel := "↕ Sort: name", "👁 Dotfiles: shown"
+	if lopts.Sort == "size" || lopts.Sort == "time" {
+		sortLabel = "↕ Sort: " + lopts.Sort
+	}
+	if lopts.HideDot {
+		hideLabel = "👁 Dotfiles: hidden"
+	}
+	rows = append(rows, []Button{
+		{Text: sortLabel, CallbackData: cbSimple(KindSort, self)},
+		{Text: hideLabel, CallbackData: cbSimple(KindHidden, self)},
+	})
 	if opts.AllowWrite {
 		w := []Button{
 			{Text: "➕ File", CallbackData: cbSimple(KindNewFile, self)},
@@ -312,8 +381,16 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		rows = append(rows, w)
 		rows = append(rows, []Button{
 			{Text: "⬆️ Upload here", CallbackData: cbSimple(KindUpload, self)},
-			{Text: "🩹 Apply patch", CallbackData: cbSimple(KindPatch, self)},
+			{Text: "🗜 Unzip here", CallbackData: cbSimple(KindUnzip, self)},
+			{Text: "🩹 Patch", CallbackData: cbSimple(KindPatch, self)},
 		})
+		if abs != root {
+			rows = append(rows, []Button{
+				{Text: "📑 Duplicate", CallbackData: cbSimple(KindDup, self)},
+				{Text: "📋 Copy to…", CallbackData: cbSimple(KindCopyTo, self)},
+				{Text: "🚚 Move to…", CallbackData: cbSimple(KindMove, self)},
+			})
+		}
 	}
 	var nav2 []Button
 	if abs != root {
@@ -467,6 +544,7 @@ func (m *Manager) File(id, line int, opts Options) Screen {
 			rows = append(rows,
 				[]Button{{Text: "🔎 Replace", CallbackData: cbSimple(KindReplace, self)}, {Text: "🧮 Edit lines", CallbackData: cbSimple(KindLines, self)}},
 				[]Button{{Text: "🩹 Apply patch", CallbackData: cbSimple(KindPatch, self)}, {Text: "📝 Edit as file", CallbackData: cbSimple(KindGetDoc, self)}},
+				[]Button{{Text: "📑 Duplicate", CallbackData: cbSimple(KindDup, self)}, {Text: "📋 Copy to…", CallbackData: cbSimple(KindCopyTo, self)}, {Text: "🚚 Move to…", CallbackData: cbSimple(KindMove, self)}},
 			)
 		}
 		last = append(last, Button{Text: "✏️ Rename", CallbackData: cbSimple(KindRename, self)})

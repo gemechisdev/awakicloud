@@ -21,6 +21,9 @@ const (
 	WizardLines       = "files_lines"
 	WizardDoc         = "files_doc"
 	WizardSearch      = "files_search"
+	WizardMove        = "files_move"
+	WizardCopyTo      = "files_copyto"
+	WizardUnzip       = "files_unzip"
 )
 
 // Prompt asks the engine to collect one line of text from the owner.
@@ -198,6 +201,33 @@ func (m *Manager) prompt(a Action) Result {
 			Screen: promptScreen("🔎 **Replace in** "+code(m.Rel(abs))+"\n\nSend the text to find (case-sensitive). Start with `re:` for a regular expression.", cancel),
 			Prompt: &Prompt{Kind: WizardReplaceFind, ID: self, CancelData: cancel},
 		}
+	case KindMove, KindCopyTo:
+		if abs == m.Root() {
+			return errResult(errors.New("the workspace root cannot be moved or copied"))
+		}
+		self := m.touch(abs)
+		cancel := cbFile(self, 0)
+		if st, err := os.Stat(abs); err == nil && st.IsDir() {
+			cancel = cbDir(self, 0)
+		}
+		verb, kind, icon := "Move", WizardMove, "🚚"
+		if a.Kind == KindCopyTo {
+			verb, kind, icon = "Copy", WizardCopyTo, "📋"
+		}
+		return Result{
+			Screen: promptScreen(icon+" **"+verb+"** "+code(m.Rel(abs))+"\n\nSend the destination: an existing folder (e.g. `src/util`) to put it inside, or a new path ending in the new name (e.g. `docs/old/readme.md`). Folders are created as needed; nothing is overwritten.", cancel),
+			Prompt: &Prompt{Kind: kind, ID: self, CancelData: cancel},
+		}
+	case KindUnzip:
+		if st, err := os.Stat(abs); err == nil && !st.IsDir() {
+			abs = filepath.Dir(abs)
+		}
+		self := m.touch(abs)
+		cancel := cbDir(self, 0)
+		return Result{
+			Screen: promptScreen("🗜 **Unzip into** "+code(m.Display(abs))+"\n\nSend a `.zip` file as a document. Paths are checked, existing files are never overwritten (↩ Undo available).", cancel),
+			Prompt: &Prompt{Kind: WizardUnzip, ID: self, CancelData: cancel},
+		}
 	case KindSearch:
 		if st, err := os.Stat(abs); err == nil && !st.IsDir() {
 			abs = filepath.Dir(abs)
@@ -293,6 +323,12 @@ func (m *Manager) Submit(kind string, id int, text string, opts Options) Result 
 			a = Action{Kind: KindLines, ID: id}
 		case WizardDoc:
 			a = Action{Kind: KindGetDoc, ID: id}
+		case WizardMove:
+			a = Action{Kind: KindMove, ID: id}
+		case WizardCopyTo:
+			a = Action{Kind: KindCopyTo, ID: id}
+		case WizardUnzip:
+			a = Action{Kind: KindUnzip, ID: id}
 		default:
 			a = Action{Kind: KindRename, ID: id}
 		}
@@ -315,6 +351,20 @@ func (m *Manager) Submit(kind string, id int, text string, opts Options) Result 
 			Screen: promptScreen("🔎 Find: "+code(trunc(text, 60))+"\n\nNow send the replacement text (send `"+EmptyReplacement+"` to delete the matches).", cancel),
 			Prompt: &Prompt{Kind: WizardReplaceWith, ID: id, CancelData: cancel, Data: text},
 		}
+	case WizardMove:
+		rel, err := m.Move(id, text)
+		if err != nil {
+			return retry(err)
+		}
+		opts.Notice = "🚚 Moved to " + code(rel)
+		return Result{Screen: m.File(id, 0, opts)}
+	case WizardCopyTo:
+		newID, rel, seq, err := m.Copy(id, text)
+		if err != nil {
+			return retry(err)
+		}
+		opts.Notice = "📋 Copied to " + code(rel)
+		return Result{Screen: withUndo(m.File(newID, 0, opts), seq)}
 	case WizardLines:
 		lr, err := m.ApplyLineEdits(id, text)
 		if err != nil {
@@ -459,4 +509,36 @@ func (m *Manager) SubmitDoc(id int, data []byte, opts Options) Result {
 	}
 	opts.Notice = "✅ File replaced with your edited copy"
 	return Result{Screen: withUndo(m.File(id, 0, opts), seq)}
+}
+
+// SubmitDuplicate duplicates next to the original.
+func (m *Manager) SubmitDuplicate(id int, opts Options) Result {
+	if !opts.AllowWrite {
+		opts.Notice = "🔒 Duplicating is disabled in plan mode."
+		return Result{Screen: m.File(id, 0, opts)}
+	}
+	newID, rel, seq, err := m.Duplicate(id)
+	if err != nil {
+		opts.Notice = "⚠️ " + err.Error()
+		return Result{Screen: m.File(id, 0, opts)}
+	}
+	opts.Notice = "📑 Duplicated as " + code(rel)
+	return Result{Screen: withUndo(m.File(newID, 0, opts), seq)}
+}
+
+// SubmitUnzip extracts the ZIP the owner sent into folder id.
+func (m *Manager) SubmitUnzip(id int, data []byte, opts Options) Result {
+	if !opts.AllowWrite {
+		opts.Notice = "🔒 Unzipping is disabled in plan mode."
+		return Result{Screen: m.Dir(id, 0, opts)}
+	}
+	n, seq, err := m.Unzip(id, data)
+	if err != nil {
+		p := m.prompt(Action{Kind: KindUnzip, ID: id})
+		p.Screen.Text = "⚠️ " + err.Error() + "\n\n" + p.Screen.Text
+		p.Retry = true
+		return p
+	}
+	opts.Notice = fmt.Sprintf("🗜 Extracted %d file(s)", n)
+	return Result{Screen: withUndo(m.Dir(id, 0, opts), seq)}
 }

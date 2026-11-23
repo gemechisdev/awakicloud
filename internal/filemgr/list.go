@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 )
 
 // Entry is one row of a directory listing.
@@ -17,6 +18,7 @@ type Entry struct {
 	// but never gets a button.
 	Outside bool
 	Size    int64
+	ModTime time.Time
 }
 
 // Listing is a sorted, capped directory listing.
@@ -28,7 +30,16 @@ type Listing struct {
 
 // ListDir lists abs: directories first, then files, case-insensitive by name
 // (same order as the list_files tool). Dotfiles are included.
-func ListDir(root, abs string) (Listing, error) {
+func ListDir(root, abs string) (Listing, error) { return ListDirOpts(root, abs, ListOpts{}) }
+
+// ListOpts tunes ListDirOpts.
+type ListOpts struct {
+	Sort    string // "" / "name", "size" (largest first), "time" (newest first)
+	HideDot bool   // hide dotfiles
+}
+
+// ListDirOpts is ListDir with sorting and filtering.
+func ListDirOpts(root, abs string, o ListOpts) (Listing, error) {
 	des, err := os.ReadDir(abs)
 	if err != nil {
 		return Listing{}, err
@@ -39,6 +50,9 @@ func ListDir(root, abs string) (Listing, error) {
 	}
 	out := make([]Entry, 0, len(des))
 	for _, de := range des {
+		if o.HideDot && strings.HasPrefix(de.Name(), ".") {
+			continue
+		}
 		e := Entry{Name: de.Name(), Dir: de.IsDir()}
 		full := filepath.Join(abs, de.Name())
 		if de.Type()&os.ModeSymlink != 0 {
@@ -63,11 +77,24 @@ func ListDir(root, abs string) (Listing, error) {
 				e.Size = info.Size()
 			}
 		}
+		if info, err := de.Info(); err == nil {
+			e.ModTime = info.ModTime()
+		}
 		out = append(out, e)
 	}
 	sort.SliceStable(out, func(i, j int) bool {
 		if out[i].Dir != out[j].Dir {
 			return out[i].Dir
+		}
+		switch o.Sort {
+		case "size":
+			if !out[i].Dir && out[i].Size != out[j].Size {
+				return out[i].Size > out[j].Size
+			}
+		case "time":
+			if !out[i].ModTime.Equal(out[j].ModTime) {
+				return out[i].ModTime.After(out[j].ModTime)
+			}
 		}
 		li, lj := strings.ToLower(out[i].Name), strings.ToLower(out[j].Name)
 		if li != lj {

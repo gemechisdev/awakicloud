@@ -391,5 +391,5 @@ func TestEditButtonsShown(t *testing.T) {
 	findBtn(t, m.Open("main.go", rw).Screen, "🩹 Apply patch")
 	d := m.Dir(0, 0, rw)
 	findBtn(t, d, "⬆️ Upload here")
-	findBtn(t, d, "🩹 Apply patch")
+	findBtn(t, d, "🩹 Patch")
 }
