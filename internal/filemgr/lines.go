@@ -105,18 +105,18 @@ func parseLineBlocks(spec string) ([]lineBlock, error) {
 }
 
 // ApplyLineEdits applies the spec to the text file behind id.
-func (m *Manager) ApplyLineEdits(id int, spec string) (LineEditResult, error) {
+func (m *Manager) planLineEdits(id int, spec string) (change, LineEditResult, error) {
 	abs, err := m.Resolve(id)
 	if err != nil {
-		return LineEditResult{}, err
+		return change{}, LineEditResult{}, err
 	}
 	blocks, err := parseLineBlocks(spec)
 	if err != nil {
-		return LineEditResult{}, err
+		return change{}, LineEditResult{}, err
 	}
 	data, err := m.readEditable(abs)
 	if err != nil {
-		return LineEditResult{}, err
+		return change{}, LineEditResult{}, err
 	}
 	text := string(data)
 	crlf := strings.Contains(text, "\r\n")
@@ -136,11 +136,11 @@ func (m *Manager) ApplyLineEdits(id int, spec string) (LineEditResult, error) {
 	for _, b := range blocks {
 		from := b.start - 1
 		if from > len(lines) {
-			return res, fmt.Errorf("`@%d` is past the end of the file (%d lines)", b.start, len(lines))
+			return change{}, res, fmt.Errorf("`@%d` is past the end of the file (%d lines)", b.start, len(lines))
 		}
 		if b.rangeForm {
 			if b.rangeEnd > len(lines) {
-				return res, fmt.Errorf("range `@%d-%d` is past the end of the file (%d lines)", b.start, b.rangeEnd, len(lines))
+				return change{}, res, fmt.Errorf("range `@%d-%d` is past the end of the file (%d lines)", b.start, b.rangeEnd, len(lines))
 			}
 			repl := b.body
 			if len(repl) == 1 && repl[0] == EmptyReplacement {
@@ -164,10 +164,10 @@ func (m *Manager) ApplyLineEdits(id int, spec string) (LineEditResult, error) {
 				res.Added++
 			case '-', ' ':
 				if idx >= len(lines) {
-					return res, fmt.Errorf("block `@%d`: ran past the end of the file", b.start)
+					return change{}, res, fmt.Errorf("block `@%d`: ran past the end of the file", b.start)
 				}
 				if strings.TrimRight(lines[idx], " \t") != strings.TrimRight(t, " \t") {
-					return res, fmt.Errorf("block `@%d`: line %d is %s, not %s", b.start, idx+1, code(trunc(lines[idx], 40)), code(trunc(t, 40)))
+					return change{}, res, fmt.Errorf("block `@%d`: line %d is %s, not %s", b.start, idx+1, code(trunc(lines[idx], 40)), code(trunc(t, 40)))
 				}
 				if op == ' ' {
 					repl = append(repl, lines[idx])
@@ -182,7 +182,7 @@ func (m *Manager) ApplyLineEdits(id int, spec string) (LineEditResult, error) {
 	sort.SliceStable(edits, func(i, j int) bool { return edits[i].from < edits[j].from })
 	for i := 1; i < len(edits); i++ {
 		if edits[i].from < edits[i-1].to {
-			return res, errors.New("two blocks touch the same lines — merge them into one")
+			return change{}, res, errors.New("two blocks touch the same lines — merge them into one")
 		}
 	}
 	for i := len(edits) - 1; i >= 0; i-- {
@@ -196,17 +196,26 @@ func (m *Manager) ApplyLineEdits(id int, spec string) (LineEditResult, error) {
 		out = strings.ReplaceAll(out, "\n", "\r\n")
 	}
 	if out == string(data) {
-		return res, errors.New("nothing changed")
+		return change{}, res, errors.New("nothing changed")
 	}
 	if err := m.checkWritePath(abs); err != nil {
-		return res, err
-	}
-	op, err := writeTracked(abs, []byte(out))
-	if err != nil {
-		return res, fmt.Errorf("write failed: %w", err)
+		return change{}, res, err
 	}
 	res.Blocks = len(blocks)
-	res.Seq = m.pushUndo([]undoOp{op})
+	return change{abs: abs, rel: m.Rel(abs), old: data, existed: true, data: []byte(out)}, res, nil
+}
+
+// ApplyLineEdits plans and immediately applies a line edit.
+func (m *Manager) ApplyLineEdits(id int, spec string) (LineEditResult, error) {
+	ch, res, err := m.planLineEdits(id, spec)
+	if err != nil {
+		return res, err
+	}
+	seq, err := m.commit([]change{ch})
+	if err != nil {
+		return res, err
+	}
+	res.Seq = seq
 	return res, nil
 }
 
@@ -302,58 +311,57 @@ func ParseFileBlocks(text string) ([]fileBlock, error) {
 	return blocks, nil
 }
 
-// ApplyFileBlocks writes whole files from "File: path" blocks (paths relative
-// to the root). All-or-nothing, undoable as one step.
-func (m *Manager) ApplyFileBlocks(blocks []fileBlock) (PatchResult, error) {
-	var ops []undoOp
+// planBlocks validates "File: path" blocks and returns the whole-file changes.
+func (m *Manager) planBlocks(blocks []fileBlock) ([]change, PatchResult, error) {
+	var chs []change
 	var res PatchResult
-	rollback := func() {
-		for i := len(ops) - 1; i >= 0; i-- {
-			_ = restore(ops[i])
-		}
-	}
 	seen := map[string]bool{}
 	for _, b := range blocks {
 		abs, err := m.resolvePatchPath(b.path, false)
 		if err != nil {
-			rollback()
-			return PatchResult{}, err
+			return nil, PatchResult{}, err
 		}
 		if seen[abs] {
-			rollback()
-			return PatchResult{}, fmt.Errorf("%s appears twice", code(m.Rel(abs)))
+			return nil, PatchResult{}, fmt.Errorf("%s appears twice", code(m.Rel(abs)))
 		}
 		seen[abs] = true
 		if len(b.content) > MaxCreateBytes*8 {
-			rollback()
-			return PatchResult{}, fmt.Errorf("%s is too large to paste", code(m.Rel(abs)))
+			return nil, PatchResult{}, fmt.Errorf("%s is too large to paste", code(m.Rel(abs)))
 		}
 		if err := m.checkWritePath(abs); err != nil {
-			rollback()
-			return PatchResult{}, fmt.Errorf("%s: %w", code(m.Rel(abs)), err)
+			return nil, PatchResult{}, fmt.Errorf("%s: %w", code(m.Rel(abs)), err)
 		}
-		_, existed := os.Lstat(abs)
 		content := b.content
 		if content != "" && !strings.HasSuffix(content, "\n") {
 			content += "\n"
 		}
-		if err := os.MkdirAll(dirOf(abs), 0o755); err != nil {
-			rollback()
-			return PatchResult{}, err
+		ch := change{abs: abs, rel: m.Rel(abs), data: []byte(content)}
+		act := "created"
+		if st, err := os.Lstat(abs); err == nil {
+			if !st.Mode().IsRegular() {
+				return nil, PatchResult{}, fmt.Errorf("%s is not a regular file", code(m.Rel(abs)))
+			}
+			act = "modified"
+			ch.existed = true
+			if st.Size() <= MaxEditBytes {
+				ch.old, _ = os.ReadFile(abs)
+			}
 		}
-		op, err := writeTracked(abs, []byte(content))
-		if err != nil {
-			rollback()
-			return PatchResult{}, fmt.Errorf("write %s failed: %w", code(m.Rel(abs)), err)
-		}
-		ops = append(ops, op)
-		act := "modified"
-		if existed != nil {
-			act = "created"
-		}
-		res.Files = append(res.Files, PatchFile{Path: m.Rel(abs), Action: act, Added: strings.Count(content, "\n")})
+		chs = append(chs, ch)
+		res.Files = append(res.Files, PatchFile{Path: ch.rel, Action: act, Added: strings.Count(content, "\n")})
 	}
-	res.Seq = m.pushUndo(ops)
+	return chs, res, nil
+}
+
+// ApplyFileBlocks plans and immediately applies whole-file blocks.
+func (m *Manager) ApplyFileBlocks(blocks []fileBlock) (PatchResult, error) {
+	chs, res, err := m.planBlocks(blocks)
+	if err != nil {
+		return PatchResult{}, err
+	}
+	if res.Seq, err = m.commit(chs); err != nil {
+		return PatchResult{}, err
+	}
 	return res, nil
 }
 

@@ -165,17 +165,19 @@ type pendingWrite struct {
 	content []byte
 	del     bool
 	pf      PatchFile
+	old     []byte
+	existed bool
 }
 
 // ApplyPatch applies a unified diff to the workspace, paths relative to the
 // root. It is all-or-nothing: every hunk must match before anything is written.
-func (m *Manager) ApplyPatch(text string) (PatchResult, error) {
+func (m *Manager) planPatch(text string) ([]change, PatchResult, error) {
 	if m.Root() == "" {
-		return PatchResult{}, ErrNoRoot
+		return nil, PatchResult{}, ErrNoRoot
 	}
 	diffs, err := ParsePatch(text)
 	if err != nil {
-		return PatchResult{}, err
+		return nil, PatchResult{}, err
 	}
 	var pend []pendingWrite
 	seen := map[string]bool{}
@@ -186,21 +188,21 @@ func (m *Manager) ApplyPatch(text string) (PatchResult, error) {
 		target := firstNonEmpty(fd.newPath, fd.oldPath)
 		abs, err := m.resolvePatchPath(target, strip)
 		if err != nil {
-			return PatchResult{}, err
+			return nil, PatchResult{}, err
 		}
 		if seen[abs] {
-			return PatchResult{}, fmt.Errorf("%s appears twice in the patch", code(m.Rel(abs)))
+			return nil, PatchResult{}, fmt.Errorf("%s appears twice in the patch", code(m.Rel(abs)))
 		}
 		seen[abs] = true
 		if err := m.checkWritePath(abs); err != nil {
-			return PatchResult{}, fmt.Errorf("%s: %w", code(m.Rel(abs)), err)
+			return nil, PatchResult{}, fmt.Errorf("%s: %w", code(m.Rel(abs)), err)
 		}
 		pw := pendingWrite{abs: abs, rel: m.Rel(abs)}
 		pw.pf.Path = pw.rel
 		switch {
 		case fd.oldPath == "": // new file
 			if _, err := os.Lstat(abs); err == nil {
-				return PatchResult{}, fmt.Errorf("%s already exists but the patch creates it", code(pw.rel))
+				return nil, PatchResult{}, fmt.Errorf("%s already exists but the patch creates it", code(pw.rel))
 			}
 			var b strings.Builder
 			for _, h := range fd.hunks {
@@ -216,13 +218,14 @@ func (m *Manager) ApplyPatch(text string) (PatchResult, error) {
 		default:
 			data, err := m.readEditable(abs)
 			if err != nil {
-				return PatchResult{}, fmt.Errorf("%s: %w", code(pw.rel), err)
+				return nil, PatchResult{}, fmt.Errorf("%s: %w", code(pw.rel), err)
 			}
 			out, added, removed, err := applyHunks(string(data), fd.hunks)
 			if err != nil {
-				return PatchResult{}, fmt.Errorf("%s: %w", code(pw.rel), err)
+				return nil, PatchResult{}, fmt.Errorf("%s: %w", code(pw.rel), err)
 			}
 			pw.pf.Added, pw.pf.Removed = added, removed
+			pw.old, pw.existed = data, true
 			if fd.newPath == "" {
 				pw.del = true
 				pw.pf.Action = "deleted"
@@ -234,33 +237,25 @@ func (m *Manager) ApplyPatch(text string) (PatchResult, error) {
 		pend = append(pend, pw)
 	}
 
-	var ops []undoOp
-	rollback := func() {
-		for i := len(ops) - 1; i >= 0; i-- {
-			_ = restore(ops[i])
-		}
-	}
+	var chs []change
 	res := PatchResult{}
 	for _, pw := range pend {
-		var op undoOp
-		var err error
-		if pw.del {
-			op, err = deleteTracked(pw.abs)
-		} else {
-			if err := os.MkdirAll(filepath.Dir(pw.abs), 0o755); err != nil {
-				rollback()
-				return PatchResult{}, err
-			}
-			op, err = writeTracked(pw.abs, pw.content)
-		}
-		if err != nil {
-			rollback()
-			return PatchResult{}, fmt.Errorf("write %s failed: %w", code(pw.rel), err)
-		}
-		ops = append(ops, op)
+		ch := change{abs: pw.abs, rel: pw.rel, data: pw.content, del: pw.del, old: pw.old, existed: pw.existed}
+		chs = append(chs, ch)
 		res.Files = append(res.Files, pw.pf)
 	}
-	res.Seq = m.pushUndo(ops)
+	return chs, res, nil
+}
+
+// ApplyPatch plans and immediately applies a unified diff.
+func (m *Manager) ApplyPatch(text string) (PatchResult, error) {
+	chs, res, err := m.planPatch(text)
+	if err != nil {
+		return PatchResult{}, err
+	}
+	if res.Seq, err = m.commit(chs); err != nil {
+		return PatchResult{}, err
+	}
 	return res, nil
 }
 

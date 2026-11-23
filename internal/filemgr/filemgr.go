@@ -65,6 +65,10 @@ type Manager struct {
 
 	recent []string // recently opened files this session (newest first)
 
+	preview  bool    // edits wait for ✅ Apply with a diff preview (session)
+	pending  *staged // the edit waiting for confirmation
+	stageSeq int
+
 	sortBy  string // folder sort: name | size | time (session)
 	hideDot bool   // hide dotfiles in folder listings (session)
 }

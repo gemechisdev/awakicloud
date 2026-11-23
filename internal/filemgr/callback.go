@@ -32,6 +32,9 @@ const (
 	KindUnzip   = "unzip"   // files:unzip:<id>   prompt: extract an uploaded ZIP here
 	KindSort    = "sort"    // files:sort:<id>    cycle folder sort order
 	KindHidden  = "hid"     // files:hid:<id>     toggle dotfiles
+	KindApply   = "ok"      // files:ok:<token>   apply the previewed edit
+	KindDiscard = "no"      // files:no:<token>   discard the previewed edit
+	KindPreview = "prev"    // files:prev:<id>    toggle diff previews
 	KindUndo    = "undo"    // files:undo:<seq>   revert an edit
 	KindRename  = "ren"     // files:ren:<id>     prompt: rename <id>
 	maxCbNumber = 1<<31 - 1
@@ -58,7 +61,7 @@ func ParseCallback(data string) (Action, error) {
 	switch a.Kind {
 	case KindDir, KindFile, KindFileNum:
 		// optional third segment
-	case KindCopy, KindEdit, KindDelAsk, KindDelete, KindSend, KindNewDir, KindNewFile, KindRename, KindUpload, KindReplace, KindPatch, KindUndo, KindLines, KindGetDoc, KindSearch, KindZip, KindRecent, KindDup, KindCopyTo, KindMove, KindUnzip, KindSort, KindHidden:
+	case KindCopy, KindEdit, KindDelAsk, KindDelete, KindSend, KindNewDir, KindNewFile, KindRename, KindUpload, KindReplace, KindPatch, KindUndo, KindLines, KindGetDoc, KindSearch, KindZip, KindRecent, KindDup, KindCopyTo, KindMove, KindUnzip, KindSort, KindHidden, KindApply, KindDiscard, KindPreview:
 		if len(parts) != 2 {
 			return Action{}, fmt.Errorf("malformed files callback %q", data)
 		}

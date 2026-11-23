@@ -463,3 +463,41 @@ func TestFilesCommandLineJump(t *testing.T) {
 		t.Fatalf("jump:\n%s", h.ch.last().Text)
 	}
 }
+
+func TestFilesPreviewFlowEndToEnd(t *testing.T) {
+	h, root := filesHarness(t)
+	h.tap("files:d:0")
+	h.tap("files:prev:0") // turn previews on
+	if !strings.Contains(h.ch.last().Text, "📂") || !hasCallback(h.ch.last(), "files:prev:0") {
+		t.Fatalf("toggle should re-render the folder:\n%s", h.ch.last().Text)
+	}
+	h.tap("files:f:" + idOf(t, h, "main.go"))
+	h.tap(callbackFor(t, h.ch.last(), "files:repl:"))
+	h.tap("package main")
+	h.tap("package preview")
+	if b, _ := os.ReadFile(filepath.Join(root, "main.go")); string(b) != "package main\n" {
+		t.Fatalf("file must be untouched until Apply: %q", b)
+	}
+	if !strings.Contains(h.ch.last().Text, "```diff") || !strings.Contains(h.ch.last().Text, "+package preview") {
+		t.Fatalf("diff preview:\n%s", h.ch.last().Text)
+	}
+	h.tap(callbackFor(t, h.ch.last(), "files:ok:"))
+	if b, _ := os.ReadFile(filepath.Join(root, "main.go")); string(b) != "package preview\n" {
+		t.Fatalf("not applied: %q", b)
+	}
+	h.tap(callbackFor(t, h.ch.last(), "files:undo:"))
+	if b, _ := os.ReadFile(filepath.Join(root, "main.go")); string(b) != "package main\n" {
+		t.Fatalf("undo failed: %q", b)
+	}
+
+	// cancel path through a patch
+	h.tap("files:patch:0")
+	h.tap("File: nope.txt\nshould not exist")
+	h.tap(callbackFor(t, h.ch.last(), "files:no:"))
+	if _, err := os.Stat(filepath.Join(root, "nope.txt")); err == nil {
+		t.Fatal("cancelled preview must not write")
+	}
+	if !strings.Contains(h.ch.last().Text, "Cancelled") {
+		t.Fatalf("cancel notice:\n%s", h.ch.last().Text)
+	}
+}

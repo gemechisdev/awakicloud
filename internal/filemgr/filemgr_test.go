@@ -641,7 +641,7 @@ func TestDeleteRequiresConfirmAndWorks(t *testing.T) {
 		t.Fatal("file must survive until confirmed")
 	}
 	conf := m.Handle(ask, opts).Screen
-	if !strings.Contains(conf.Text, "Delete `go.mod`?") || !strings.Contains(conf.Text, "cannot be undone") {
+	if !strings.Contains(conf.Text, "Delete `go.mod`?") || !strings.Contains(conf.Text, "Undo") {
 		t.Fatalf("confirm text:\n%s", conf.Text)
 	}
 	if _, err := os.Stat(filepath.Join(root, "go.mod")); err != nil {

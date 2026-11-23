@@ -178,6 +178,17 @@ func (m *Manager) Handle(a Action, opts Options) Result {
 		return Result{Screen: m.Dir(a.ID, 0, opts)}
 	case KindDup:
 		return Result{Screen: m.SubmitDuplicate(a.ID, opts).Screen}
+	case KindApply:
+		if !opts.AllowWrite {
+			opts.Notice = "🔒 Applying edits is disabled in plan mode."
+			return Result{Screen: m.Dir(0, 0, opts)}
+		}
+		return m.applyStaged(a.ID, opts)
+	case KindDiscard:
+		return m.discardStaged(a.ID, opts)
+	case KindPreview:
+		m.SetPreview(!m.Preview())
+		return Result{Screen: m.Dir(a.ID, 0, opts)}
 	case KindSearch: // read-only features stay available in plan mode
 		return m.prompt(a)
 	case KindRecent:
@@ -236,12 +247,15 @@ func (m *Manager) Handle(a Action, opts Options) Result {
 			opts.Notice = "🔒 Delete is disabled in plan mode."
 			return Result{Screen: m.File(a.ID, 0, opts)}
 		}
-		parent, rel, err := m.Delete(a.ID)
+		parent, rel, seq, err := m.deleteFile(a.ID)
 		if err != nil {
 			return errResult(err)
 		}
 		opts.Notice = "🗑 Deleted " + code(rel)
-		return Result{Screen: m.Dir(parent, 0, opts)}
+		if seq == 0 {
+			opts.Notice += " (too large to restore)"
+		}
+		return Result{Screen: withUndo(m.Dir(parent, 0, opts), seq)}
 	}
 	return errResult(fmt.Errorf("unknown action %q", a.Kind))
 }
@@ -366,10 +380,18 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 	if lopts.HideDot {
 		hideLabel = "👁 Dotfiles: hidden"
 	}
-	rows = append(rows, []Button{
+	viewRow := []Button{
 		{Text: sortLabel, CallbackData: cbSimple(KindSort, self)},
 		{Text: hideLabel, CallbackData: cbSimple(KindHidden, self)},
-	})
+	}
+	if opts.AllowWrite {
+		pl := "🧪 Preview: off"
+		if m.Preview() {
+			pl = "🧪 Preview: on"
+		}
+		viewRow = append(viewRow, Button{Text: pl, CallbackData: cbSimple(KindPreview, self)})
+	}
+	rows = append(rows, viewRow)
 	if opts.AllowWrite {
 		w := []Button{
 			{Text: "➕ File", CallbackData: cbSimple(KindNewFile, self)},
@@ -578,7 +600,7 @@ func (m *Manager) DeleteConfirm(id int) Screen {
 	}
 	self := m.touch(abs)
 	return Screen{
-		Text: "🗑 Delete " + code(m.Rel(abs)) + "?\n\nThis cannot be undone from chat.",
+		Text: "🗑 Delete " + code(m.Rel(abs)) + "?\n\nYou can ↩ Undo right after (files up to 5 MB).",
 		Rows: [][]Button{{
 			{Text: "✅ Delete", CallbackData: cbSimple(KindDelete, self)},
 			{Text: "❌ Cancel", CallbackData: cbFile(self, 0)},
@@ -590,25 +612,33 @@ func (m *Manager) DeleteConfirm(id int) Screen {
 // It returns the (re-registered) id of the parent directory and the deleted
 // path relative to the root.
 func (m *Manager) Delete(id int) (parentID int, rel string, err error) {
+	parentID, rel, _, err = m.deleteFile(id)
+	return
+}
+
+// deleteFile is Delete that also records an undo step (files up to
+// MaxEditBytes can be restored; larger ones are removed for good, seq = 0).
+func (m *Manager) deleteFile(id int) (parentID int, rel string, seq int, err error) {
 	abs, err := m.Resolve(id)
 	if err != nil {
-		return 0, "", err
+		return 0, "", 0, err
 	}
 	if abs == m.Root() {
-		return 0, "", errors.New("the workspace root cannot be deleted")
+		return 0, "", 0, errors.New("the workspace root cannot be deleted")
 	}
 	st, err := os.Lstat(abs)
 	if err != nil {
-		return 0, "", ErrNotFound
+		return 0, "", 0, ErrNotFound
 	}
 	if st.IsDir() {
-		return 0, "", errors.New("only files can be deleted from here — ask the agent to remove a directory")
+		return 0, "", 0, errors.New("only files can be deleted from here — ask the agent to remove a directory")
 	}
 	rel = m.Rel(abs)
-	if err := os.Remove(abs); err != nil {
-		return 0, "", fmt.Errorf("delete failed: %w", err)
+	op, err := deleteTracked(abs)
+	if err != nil {
+		return 0, "", 0, fmt.Errorf("delete failed: %w", err)
 	}
-	return m.touch(filepath.Dir(abs)), rel, nil
+	return m.touch(filepath.Dir(abs)), rel, m.pushUndo([]undoOp{op}), nil
 }
 
 // -------------------------------------------------------------------- misc

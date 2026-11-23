@@ -366,28 +366,23 @@ func (m *Manager) Submit(kind string, id int, text string, opts Options) Result 
 		opts.Notice = "📋 Copied to " + code(rel)
 		return Result{Screen: withUndo(m.File(newID, 0, opts), seq)}
 	case WizardLines:
-		lr, err := m.ApplyLineEdits(id, text)
+		ch, lr, err := m.planLineEdits(id, text)
 		if err != nil {
-			msg := err
-			if r := []rune(msg.Error()); len(r) > 500 {
-				msg = errors.New(string(r[:500]) + "…")
-			}
-			return retry(msg)
+			return retry(trimErr(err))
 		}
-		opts.Notice = fmt.Sprintf("🧮 Edited %d block(s): +%d −%d", lr.Blocks, lr.Added, lr.Removed)
-		opts.Numbers = true
-		return Result{Screen: withUndo(m.File(id, 0, opts), lr.Seq)}
+		notice := fmt.Sprintf("🧮 Edited %d block(s): +%d −%d", lr.Blocks, lr.Added, lr.Removed)
+		return m.finish(opts, []change{ch}, notice, func(o Options, seq int) Screen {
+			o.Numbers = true
+			return withUndo(m.File(id, 0, o), seq)
+		})
 	case WizardPatch:
-		pr, err := m.ApplyPatchOrBlocks(text)
+		chs, pr, err := m.planPatchOrBlocks(text)
 		if err != nil {
-			msg := err
-			if r := []rune(msg.Error()); len(r) > 500 {
-				msg = errors.New(string(r[:500]) + "…")
-			}
-			return retry(msg)
+			return retry(trimErr(err))
 		}
-		opts.Notice = patchNotice(pr)
-		return Result{Screen: withUndo(m.Dir(0, 0, opts), pr.Seq)}
+		return m.finish(opts, chs, patchNotice(pr), func(o Options, seq int) Screen {
+			return withUndo(m.Dir(0, 0, o), seq)
+		})
 	case WizardNewDir, WizardNewFile:
 		name, content := text, ""
 		if i := strings.IndexByte(text, '\n'); i >= 0 {
@@ -420,13 +415,23 @@ func (m *Manager) SubmitReplace(id int, find, with string, opts Options) Result 
 		opts.Notice = "🔒 Editing is disabled in plan mode."
 		return Result{Screen: m.File(id, 0, opts)}
 	}
-	n, seq, err := m.ReplaceInFile(id, find, with)
+	n, ch, err := m.planReplace(id, find, with)
 	if err != nil {
 		opts.Notice = "⚠️ " + err.Error()
 		return Result{Screen: m.File(id, 0, opts)}
 	}
-	opts.Notice = fmt.Sprintf("✅ Replaced %d occurrence(s) of %s", n, code(trunc(find, 40)))
-	return Result{Screen: withUndo(m.File(id, 0, opts), seq)}
+	notice := fmt.Sprintf("✅ Replaced %d occurrence(s) of %s", n, code(trunc(find, 40)))
+	return m.finish(opts, []change{ch}, notice, func(o Options, seq int) Screen {
+		return withUndo(m.File(id, 0, o), seq)
+	})
+}
+
+// trimErr shortens very long error text for chat.
+func trimErr(err error) error {
+	if r := []rune(err.Error()); len(r) > 500 {
+		return errors.New(string(r[:500]) + "…")
+	}
+	return err
 }
 
 // SubmitUpload saves received files into folder id.
@@ -482,16 +487,28 @@ func withUndo(s Screen, seq int) Screen {
 	return s
 }
 
-// ApplyPatchOrBlocks applies a unified diff, or — when the text is not a diff
-// — whole files given as "File: path" blocks.
-func (m *Manager) ApplyPatchOrBlocks(text string) (PatchResult, error) {
+// planPatchOrBlocks plans a unified diff or, when the text is not a diff,
+// whole files given as "File: path" blocks.
+func (m *Manager) planPatchOrBlocks(text string) ([]change, PatchResult, error) {
 	if _, perr := ParsePatch(text); perr != nil {
 		if blocks, berr := ParseFileBlocks(text); berr == nil {
-			return m.ApplyFileBlocks(blocks)
+			return m.planBlocks(blocks)
 		}
-		return PatchResult{}, perr
+		return nil, PatchResult{}, perr
 	}
-	return m.ApplyPatch(text)
+	return m.planPatch(text)
+}
+
+// ApplyPatchOrBlocks plans and immediately applies a diff or file blocks.
+func (m *Manager) ApplyPatchOrBlocks(text string) (PatchResult, error) {
+	chs, res, err := m.planPatchOrBlocks(text)
+	if err != nil {
+		return PatchResult{}, err
+	}
+	if res.Seq, err = m.commit(chs); err != nil {
+		return PatchResult{}, err
+	}
+	return res, nil
 }
 
 // SubmitDoc replaces a file with the edited document the owner sent back.

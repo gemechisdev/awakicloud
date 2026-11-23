@@ -64,27 +64,27 @@ const EmptyReplacement = "<empty>"
 // ReplaceInFile replaces every match of find with with, in the text file
 // behind id. find starting with "re:" is a Go (RE2) regular expression and
 // with may use $1 / ${name}; otherwise matching is literal and case-sensitive.
-func (m *Manager) ReplaceInFile(id int, find, with string) (count, seq int, err error) {
+func (m *Manager) planReplace(id int, find, with string) (count int, ch change, err error) {
 	abs, err := m.Resolve(id)
 	if err != nil {
-		return 0, 0, err
+		return 0, change{}, err
 	}
 	if find == "" {
-		return 0, 0, errors.New("nothing to find")
+		return 0, change{}, errors.New("nothing to find")
 	}
 	if with == EmptyReplacement {
 		with = ""
 	}
 	data, err := m.readEditable(abs)
 	if err != nil {
-		return 0, 0, err
+		return 0, change{}, err
 	}
 	text := string(data)
 	var out string
 	if strings.HasPrefix(find, "re:") {
 		re, err := regexp.Compile("(?m)" + strings.TrimPrefix(find, "re:"))
 		if err != nil {
-			return 0, 0, fmt.Errorf("invalid regular expression: %v", err)
+			return 0, change{}, fmt.Errorf("invalid regular expression: %v", err)
 		}
 		count = len(re.FindAllStringIndex(text, -1))
 		out = re.ReplaceAllString(text, with)
@@ -93,19 +93,28 @@ func (m *Manager) ReplaceInFile(id int, find, with string) (count, seq int, err 
 		out = strings.ReplaceAll(text, find, with)
 	}
 	if count == 0 {
-		return 0, 0, errors.New("no matches found — nothing changed")
+		return 0, change{}, errors.New("no matches found — nothing changed")
 	}
 	if out == text {
-		return count, 0, errors.New("the replacement is identical to the match — nothing changed")
+		return count, change{}, errors.New("the replacement is identical to the match — nothing changed")
 	}
 	if err := m.checkWritePath(abs); err != nil {
+		return 0, change{}, err
+	}
+	return count, change{abs: abs, rel: m.Rel(abs), old: data, existed: true, data: []byte(out)}, nil
+}
+
+// ReplaceInFile plans and immediately applies a replace (see planReplace).
+func (m *Manager) ReplaceInFile(id int, find, with string) (count, seq int, err error) {
+	count, ch, err := m.planReplace(id, find, with)
+	if err != nil {
+		return count, 0, err
+	}
+	seq, err = m.commit([]change{ch})
+	if err != nil {
 		return 0, 0, err
 	}
-	op, err := writeTracked(abs, []byte(out))
-	if err != nil {
-		return 0, 0, fmt.Errorf("write failed: %w", err)
-	}
-	return count, m.pushUndo([]undoOp{op}), nil
+	return count, seq, nil
 }
 
 // readEditable reads a text file that is small enough to edit safely.
