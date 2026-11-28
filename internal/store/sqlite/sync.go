@@ -1,11 +1,15 @@
 package sqlite
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
@@ -23,6 +27,25 @@ type TGAPI interface {
 	DownloadFile(ctx context.Context, fileID string) ([]byte, error)
 	SendOrEditText(ctx context.Context, chatID int64, text string, editMsgID int) (msgID int, err error)
 }
+
+const (
+	// The Bot API lets a bot upload 50 MB but DOWNLOAD only 20 MB. A snapshot
+	// that uploads fine but cannot be fetched back means a restart on an
+	// ephemeral disk silently starts from an empty database, so snapshots are
+	// gzip-compressed long before they get near the download limit.
+	compressSnapshotsOver = 8 << 20  // compress once the raw database passes this
+	warnSnapshotBytes     = 15 << 20 // warn loudly: close to the 20 MB download limit
+	maxSnapshotBytes      = 19 << 20 // refuse to upload what could never be restored
+	maxDecodedBytes       = 1 << 30  // sanity cap when decompressing
+)
+
+// ErrNoSnapshot means the storage chat holds no snapshot at all (first
+// install). Any other restore error means one exists but could not be used —
+// which must never be mistaken for a first install.
+var ErrNoSnapshot = errors.New("no snapshot in storage chat")
+
+// IsNoSnapshot reports whether err only says "nothing has been stored yet".
+func IsNoSnapshot(err error) bool { return errors.Is(err, ErrNoSnapshot) }
 
 // Manifest is pinned in the storage chat and points at versioned DB snapshots.
 type Manifest struct {
@@ -81,6 +104,49 @@ func (s *Syncer) SetOnSync(fn func()) {
 	s.mu.Lock()
 	s.onSync = fn
 	s.mu.Unlock()
+}
+
+// SeedFromTelegram continues the version history after a restart. Without it
+// every process lifetime starts again at v1 and the pinned manifest forgets
+// its history (and with it the rollback chain). Failures are not fatal.
+func (s *Syncer) SeedFromTelegram(ctx context.Context) {
+	caption, fileID, _, err := s.api.GetChatPinnedFile(ctx, s.chatID)
+	if err != nil || fileID == "" {
+		return
+	}
+	// A pinned database (no manifest) still carries its version in the caption.
+	if v := captionVer(caption); v > 0 {
+		s.mu.Lock()
+		if v > s.manifest.LatestVer {
+			s.manifest.LatestVer = v
+		}
+		s.mu.Unlock()
+	}
+	raw, err := s.api.DownloadFile(ctx, fileID)
+	if err != nil {
+		return
+	}
+	var man Manifest
+	if json.Unmarshal(raw, &man) == nil && man.LatestFileID != "" {
+		s.mu.Lock()
+		if man.LatestVer >= s.manifest.LatestVer {
+			s.manifest = man
+		}
+		s.mu.Unlock()
+		log.Info().Int("ver", man.LatestVer).Msg("sqlite sync: continuing from pinned manifest")
+	}
+}
+
+func captionVer(caption string) int {
+	for _, part := range strings.Split(caption, ";") {
+		if strings.HasPrefix(part, "ver=") {
+			n := 0
+			if _, err := fmt.Sscanf(part, "ver=%d", &n); err == nil {
+				return n
+			}
+		}
+	}
+	return 0
 }
 
 func (s *Syncer) MarkDirty() {
@@ -143,9 +209,32 @@ func (s *Syncer) flush(force bool) {
 	ver := s.manifest.LatestVer + 1
 	s.mu.Unlock()
 
-	filename := fmt.Sprintf("awaki-v%d.db", ver)
-	caption := fmt.Sprintf("awaki:db;ver=%d;hash=%s", ver, hash)
-	msgID, fileID, err := s.api.SendDocument(ctx, s.chatID, filename, data, caption)
+	// The recorded hash always describes the raw database, so a restore can
+	// verify the bytes after decompressing them.
+	payload, filename, caption := data, fmt.Sprintf("awaki-v%d.db", ver), fmt.Sprintf("awaki:db;ver=%d;hash=%s", ver, hash)
+	if len(data) > compressSnapshotsOver {
+		z, zerr := gzipBytes(data)
+		if zerr != nil {
+			log.Warn().Err(zerr).Msg("sqlite sync: compressing snapshot failed")
+			s.MarkDirty()
+			return
+		}
+		payload = z
+		filename += ".gz"
+		caption += ";enc=gzip"
+	}
+	if len(payload) > maxSnapshotBytes {
+		// Uploadable, but the Bot API could never download it again, so a
+		// restart would start empty. Do not pretend this is a backup.
+		log.Error().Int("bytes", len(payload)).Int("limit", maxSnapshotBytes).
+			Msg("sqlite sync: snapshot is too large to ever restore through the Bot API; NOT uploading. Prune chats/skills or split storage")
+		return
+	}
+	if len(payload) > warnSnapshotBytes {
+		log.Warn().Int("bytes", len(payload)).Int("limit", maxSnapshotBytes).
+			Msg("sqlite sync: snapshot is approaching the 20 MB Bot API download limit")
+	}
+	msgID, fileID, err := s.api.SendDocument(ctx, s.chatID, filename, payload, caption)
 	if err != nil {
 		log.Warn().Err(err).Msg("sqlite sync: upload db failed")
 		s.MarkDirty()
@@ -154,7 +243,7 @@ func (s *Syncer) flush(force bool) {
 
 	entry := ManifestEntry{
 		Ver: ver, FileID: fileID, MsgID: msgID, Hash: hash,
-		TS: time.Now().UTC().Format(time.RFC3339), Size: len(data),
+		TS: time.Now().UTC().Format(time.RFC3339), Size: len(payload),
 	}
 	s.mu.Lock()
 	s.manifest.LatestVer = ver
@@ -200,7 +289,7 @@ func (s *Syncer) flush(force bool) {
 		log.Warn().Err(err).Msg("sqlite sync: pin manifest failed; recovery will fall back to the previously pinned snapshot")
 	}
 
-	log.Info().Int("ver", ver).Str("hash", hash[:12]).Int("bytes", len(data)).Msg("sqlite sync: uploaded db snapshot")
+	log.Info().Int("ver", ver).Str("hash", hash[:12]).Int("bytes", len(payload)).Int("raw", len(data)).Msg("sqlite sync: uploaded db snapshot")
 	s.mu.Lock()
 	onSync := s.onSync
 	s.mu.Unlock()
@@ -214,9 +303,13 @@ func (s *Syncer) snapshotBytes() ([]byte, string, error) {
 	defer s.store.mu.Unlock()
 	tmp := s.store.path + ".snap"
 	// Checkpoint WAL into the main file so a plain copy is complete.
-	_, _ = s.store.db.Exec(`PRAGMA wal_checkpoint(FULL)`)
+	if s.store.db != nil {
+		_, _ = s.store.db.Exec(`PRAGMA wal_checkpoint(FULL)`)
+	}
 	// VACUUM INTO yields a compact, consistent copy. Prefer it.
-	if _, err := s.store.db.Exec(`VACUUM INTO ?`, tmp); err == nil {
+	if s.store.db == nil {
+		// no live connection (only in tests): fall through to the file copy
+	} else if _, err := s.store.db.Exec(`VACUUM INTO ?`, tmp); err == nil {
 		if data, rerr := os.ReadFile(tmp); rerr == nil {
 			_ = os.Remove(tmp)
 			sum := sha256.Sum256(data)
@@ -246,10 +339,13 @@ func (s *Syncer) snapshotBytes() ([]byte, string, error) {
 func BootstrapFromTelegram(ctx context.Context, api TGAPI, chatID int64, dbPath string) (bool, error) {
 	caption, fileID, _, err := api.GetChatPinnedFile(ctx, chatID)
 	if err != nil {
+		if strings.Contains(err.Error(), "no pinned message") {
+			return false, fmt.Errorf("%w: get pinned: %v", ErrNoSnapshot, err)
+		}
 		return false, fmt.Errorf("get pinned: %w", err)
 	}
 	if fileID == "" {
-		return false, fmt.Errorf("no pinned file in storage chat")
+		return false, fmt.Errorf("%w: pinned message has no document", ErrNoSnapshot)
 	}
 	pinned, err := api.DownloadFile(ctx, fileID)
 	if err != nil {
@@ -287,7 +383,7 @@ func selectSnapshot(ctx context.Context, api TGAPI, caption string, pinned []byt
 	var man Manifest
 	if json.Unmarshal(pinned, &man) == nil && man.LatestFileID != "" {
 		newest, ver := man.LatestFileID, man.LatestVer
-		data, err := api.DownloadFile(ctx, newest)
+		data, err := downloadSnapshot(ctx, api, newest)
 		if err == nil {
 			if herr := verifyHash(data, man.LatestHash); herr != nil {
 				err = herr
@@ -306,7 +402,7 @@ func selectSnapshot(ctx context.Context, api TGAPI, caption string, pinned []byt
 			if e.FileID == "" || e.FileID == newest {
 				continue
 			}
-			older, herr := api.DownloadFile(ctx, e.FileID)
+			older, herr := downloadSnapshot(ctx, api, e.FileID)
 			if herr != nil {
 				log.Debug().Err(herr).Int("ver", e.Ver).Msg("sqlite bootstrap: history entry unavailable")
 				continue
@@ -327,9 +423,56 @@ func selectSnapshot(ctx context.Context, api TGAPI, caption string, pinned []byt
 	// Not a manifest. Accept it only if it is, or claims to be, a database.
 	if stringsHasPrefix(caption, "awaki:db") || looksLikeSQLite(pinned) {
 		log.Info().Msg("sqlite bootstrap: pinned document is a database snapshot")
-		return pinned, "pinned-db", nil
+		db, derr := decodeSnapshot(pinned)
+		if derr != nil {
+			return nil, "", derr
+		}
+		return db, "pinned-db", nil
 	}
 	return nil, "", fmt.Errorf("pinned document is not an awaki db or manifest (caption=%q)", trimCap(caption))
+}
+
+// downloadSnapshot fetches a stored snapshot and undoes any compression.
+func downloadSnapshot(ctx context.Context, api TGAPI, fileID string) ([]byte, error) {
+	raw, err := api.DownloadFile(ctx, fileID)
+	if err != nil {
+		return nil, err
+	}
+	return decodeSnapshot(raw)
+}
+
+// decodeSnapshot returns the raw database bytes of a stored snapshot: gzip
+// payloads are decompressed, plain SQLite files pass through unchanged (so
+// every snapshot written before compression existed still restores).
+func decodeSnapshot(b []byte) ([]byte, error) {
+	if len(b) < 2 || b[0] != 0x1f || b[1] != 0x8b {
+		return b, nil
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(b))
+	if err != nil {
+		return nil, fmt.Errorf("snapshot is gzip but unreadable: %w", err)
+	}
+	defer zr.Close()
+	out, err := io.ReadAll(io.LimitReader(zr, maxDecodedBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("decompress snapshot: %w", err)
+	}
+	if len(out) > maxDecodedBytes {
+		return nil, fmt.Errorf("decompressed snapshot is implausibly large")
+	}
+	return out, nil
+}
+
+func gzipBytes(b []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	zw := gzip.NewWriter(&buf)
+	if _, err := zw.Write(b); err != nil {
+		return nil, err
+	}
+	if err := zw.Close(); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
 }
 
 // verifyHash compares payload against an expected sha256 hex digest. An empty

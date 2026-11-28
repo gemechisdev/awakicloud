@@ -507,8 +507,17 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 			if ok {
 				log.Info().Msg("sqlite: restored previous version from telegram cloud")
 			} else {
-				if berr != nil {
-					log.Warn().Err(berr).Msg("sqlite: telegram restore failed; will create fresh db if needed")
+				if berr != nil && !sqlstore.IsNoSnapshot(berr) {
+					// A snapshot EXISTS but could not be restored (network error,
+					// download limit, corruption...). Starting empty here would
+					// upload a new database and re-pin the manifest over the real
+					// backup, so refuse unless the operator explicitly accepts that.
+					if os.Getenv("AWAKI_ALLOW_FRESH_DB") != "1" {
+						return nil, fmt.Errorf("sqlite: a database snapshot exists in the storage chat but restoring it failed: %w — refusing to start with an empty database (it would overwrite the pinned backup). Fix the cause and restart, or set AWAKI_ALLOW_FRESH_DB=1 to start empty on purpose", berr)
+					}
+					log.Error().Err(berr).Msg("sqlite: telegram restore failed; AWAKI_ALLOW_FRESH_DB=1 set, starting with an EMPTY database")
+				} else if berr != nil {
+					log.Info().Err(berr).Msg("sqlite: no previous version on telegram; fresh database")
 				} else {
 					log.Info().Msg("sqlite: no previous version on telegram; fresh database")
 				}
@@ -522,6 +531,10 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 		// Import legacy files only when DB still has no identity/config content.
 		st.MigrateFromDir(cfg.DataDir)
 		dbSyncer = sqlstore.NewSyncer(st, api, cfg.Telegram.StorageID, 30*time.Second)
+		// Continue the version history instead of restarting at v1.
+		sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
+		dbSyncer.SeedFromTelegram(sctx)
+		scancel()
 		dbSyncer.Start()
 		log.Info().Msg("sqlite + telegram versioned db sync enabled (debounce 30s)")
 		return st, nil

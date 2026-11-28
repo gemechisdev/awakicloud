@@ -34,6 +34,9 @@ type fakeTG struct {
 	failUpload string
 	// failDownload makes DownloadFile fail for this exact file id.
 	failDownload string
+	// maxDownload, when > 0, mimics the Bot API: getFile refuses files larger
+	// than this many bytes ("file is too big") while uploads still succeed.
+	maxDownload int
 }
 
 func newFakeTG() *fakeTG {
@@ -85,7 +88,7 @@ func (f *fakeTG) GetChatPinnedFile(context.Context, int64) (string, string, int,
 	defer f.mu.Unlock()
 	f.record("getpinned")
 	if f.pinned == "" {
-		return "", "", 0, fmt.Errorf("fake: nothing is pinned")
+		return "", "", 0, fmt.Errorf("no pinned message")
 	}
 	return f.caps[f.pinned], f.pinned, f.pinnedAt, nil
 }
@@ -100,6 +103,9 @@ func (f *fakeTG) DownloadFile(_ context.Context, fileID string) ([]byte, error) 
 	data, ok := f.docs[fileID]
 	if !ok {
 		return nil, fmt.Errorf("fake: unknown file id %q", fileID)
+	}
+	if f.maxDownload > 0 && len(data) > f.maxDownload {
+		return nil, fmt.Errorf("Bad Request: file is too big")
 	}
 	return append([]byte(nil), data...), nil
 }
