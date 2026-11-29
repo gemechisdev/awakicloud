@@ -172,6 +172,26 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 		if len(parts) >= 3 {
 			e.startRenameChatWizard(ctx, msg, parts[2])
 		}
+	case "cdel":
+		if len(parts) >= 3 {
+			e.uiConfirmDeleteChat(ctx, msg, parts[2])
+		}
+	case "cdely":
+		if len(parts) >= 3 {
+			e.deleteChat(ctx, msg, parts[2])
+		}
+	case "pdel":
+		if len(parts) >= 3 {
+			e.uiConfirmDeleteProject(ctx, msg, parts[2])
+		}
+	case "pdelk": // delete project, keep its chats
+		if len(parts) >= 3 {
+			e.deleteProject(ctx, msg, parts[2], false)
+		}
+	case "pdela": // delete project and its chats
+		if len(parts) >= 3 {
+			e.deleteProject(ctx, msg, parts[2], true)
+		}
 	case "settings":
 		e.uiSettings(ctx, msg)
 	case "export":

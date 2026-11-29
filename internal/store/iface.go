@@ -12,6 +12,10 @@ type Store interface {
 	LoadChat(id string) (*Chat, error)
 	ListChats() ([]ChatInfo, error)
 	ListChatsByProject(slug string) ([]ChatInfo, error)
+	// DeleteChat permanently removes a chat and its messages. Deleting an
+	// unknown id is not an error. It does not touch the active-chat mapping;
+	// callers (chat.Manager.Delete) re-point it.
+	DeleteChat(id string) error
 
 	// Active chat mapping
 	GetActiveChatID() (string, error)

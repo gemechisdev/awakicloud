@@ -81,6 +81,23 @@ func (s *LocalBlobStore) ListArchives(_ context.Context) ([]Meta, error) {
 	return out, nil
 }
 
+func (s *LocalBlobStore) DeleteArchive(_ context.Context, slug string) error {
+	if !validSlug(slug) {
+		return fmt.Errorf("invalid project slug %q", slug)
+	}
+	for _, p := range []string{filepath.Join(s.dir, slug+".zip"), filepath.Join(s.dir, slug+".json")} {
+		if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+	}
+	return nil
+}
+
+// validSlug rejects anything that could escape a directory.
+func validSlug(slug string) bool {
+	return slug != "" && slug != "." && slug != ".." && slug == filepath.Base(slug)
+}
+
 // Ensure LocalBlobStore implements BlobStore.
 var _ BlobStore = (*LocalBlobStore)(nil)
 
@@ -115,6 +132,21 @@ func (m *MultiBlobStore) LoadArchive(ctx context.Context, slug string) (Meta, []
 		return m.Secondary.LoadArchive(ctx, slug)
 	}
 	return Meta{}, nil, fmt.Errorf("archive %q not found", slug)
+}
+
+// DeleteArchive removes the durable (secondary) copy first: if the cloud is
+// unreachable the error surfaces and the local copy is left intact, so the
+// project does not silently reappear from the cloud on the next listing.
+func (m *MultiBlobStore) DeleteArchive(ctx context.Context, slug string) error {
+	if m.Secondary != nil {
+		if err := m.Secondary.DeleteArchive(ctx, slug); err != nil {
+			return fmt.Errorf("cloud archive: %w", err)
+		}
+	}
+	if m.Primary != nil {
+		return m.Primary.DeleteArchive(ctx, slug)
+	}
+	return nil
 }
 
 func (m *MultiBlobStore) ListArchives(ctx context.Context) ([]Meta, error) {

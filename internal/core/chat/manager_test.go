@@ -2,6 +2,7 @@ package chat
 
 import (
 	"context"
+	"errors"
 	"testing"
 
 	"github.com/gemechischala/awaki/internal/domain"
@@ -147,5 +148,78 @@ func TestRenameLocksTitle(t *testing.T) {
 	reloaded, _ := st.LoadChat(ch.ID)
 	if !reloaded.TitleLocked || reloaded.Title != "My  custom title" {
 		t.Fatalf("not persisted: %+v", reloaded)
+	}
+}
+
+func TestDeleteChat(t *testing.T) {
+	m, st := newTestManager(t)
+	ctx := context.Background()
+
+	first, err := m.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	say(t, first, "hello")
+	second, _, err := m.Start(ctx, Project{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if second.ID == first.ID {
+		t.Fatal("expected a second chat")
+	}
+
+	// deleting a non-active chat leaves the active mapping alone
+	wasActive, err := m.Delete(first.ID)
+	if err != nil || wasActive {
+		t.Fatalf("delete inactive: wasActive=%v err=%v", wasActive, err)
+	}
+	if _, err := m.Get(first.ID); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("deleted chat still loadable: %v", err)
+	}
+	if m.ActiveID() != second.ID {
+		t.Fatalf("active chat changed: %q", m.ActiveID())
+	}
+
+	// deleting the active chat starts a fresh one
+	say(t, second, "more")
+	wasActive, err = m.Delete(second.ID)
+	if err != nil || !wasActive {
+		t.Fatalf("delete active: wasActive=%v err=%v", wasActive, err)
+	}
+	if id := m.ActiveID(); id == "" || id == second.ID || id == first.ID {
+		t.Fatalf("expected a fresh active chat, got %q", id)
+	}
+	infos, _ := st.ListChats()
+	for _, c := range infos {
+		if c.ID == first.ID || c.ID == second.ID {
+			t.Fatalf("deleted chat %s still listed", c.ID)
+		}
+	}
+
+	if _, err := m.Delete("does-not-exist"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown id: %v", err)
+	}
+}
+
+// A background summary finishing after a delete must not resurrect the chat.
+func TestSaveSkipsDeletedChat(t *testing.T) {
+	m, st := newTestManager(t)
+	ch, err := m.Resolve()
+	if err != nil {
+		t.Fatal(err)
+	}
+	say(t, ch, "hello")
+	if _, err := m.Delete(ch.ID); err != nil {
+		t.Fatal(err)
+	}
+	ch.Title = "zombie"
+	if err := m.save(ch); err != nil {
+		t.Fatal(err)
+	}
+	infos, _ := st.ListChats()
+	for _, c := range infos {
+		if c.ID == ch.ID {
+			t.Fatal("deleted chat was re-saved")
+		}
 	}
 }

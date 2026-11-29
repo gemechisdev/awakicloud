@@ -53,6 +53,23 @@ func (p *ProjectBlobStore) LoadArchive(ctx context.Context, slug string) (projec
 	return meta, data, nil
 }
 
+// messageDeleter is implemented by Telegram APIs that can delete a message.
+type messageDeleter interface {
+	DeleteMessage(ctx context.Context, chatID int64, messageID int) error
+}
+
+// DeleteArchive drops the pointer and, best effort, the Telegram document.
+func (p *ProjectBlobStore) DeleteArchive(ctx context.Context, slug string) error {
+	ref, ok := p.Store.GetBlob("project", slug)
+	if !ok {
+		return nil
+	}
+	if md, isMD := p.API.(messageDeleter); isMD && ref.MessageID != 0 {
+		_ = md.DeleteMessage(ctx, p.ChatID, ref.MessageID)
+	}
+	return p.Store.DeleteBlob("project", slug)
+}
+
 func (p *ProjectBlobStore) ListArchives(ctx context.Context) ([]project.Meta, error) {
 	_ = ctx
 	refs := p.Store.ListBlobs("project")

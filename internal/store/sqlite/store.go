@@ -751,6 +751,28 @@ func (s *Store) ListChatsByProject(slug string) ([]store.ChatInfo, error) {
 	return out, rows.Err()
 }
 
+// DeleteChat removes the chat row and all of its messages atomically.
+func (s *Store) DeleteChat(id string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.Exec(`DELETE FROM messages WHERE chat_id=?`, id); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`DELETE FROM chats WHERE id=?`, id); err != nil {
+		return err
+	}
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+	s.touch()
+	return nil
+}
+
 func (s *Store) LoadMessages(ch *store.Chat) error {
 	rows, err := s.db.Query(`SELECT turn_json FROM messages WHERE chat_id=? ORDER BY seq`, ch.ID)
 	if err != nil {
@@ -929,6 +951,17 @@ func (s *Store) ListBlobs(kind string) []BlobRef {
 		}
 	}
 	return out
+}
+
+// DeleteBlob removes a blob pointer (not the remote file; see ProjectBlobStore).
+func (s *Store) DeleteBlob(kind, key string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, err := s.db.Exec(`DELETE FROM blobs WHERE kind=? AND key=?`, kind, key); err != nil {
+		return err
+	}
+	s.touch()
+	return nil
 }
 
 func safeName(name string) string {

@@ -113,6 +113,18 @@ func (s *Store) Set(chatID string, m Mode) error {
 	return s.saveLocked()
 }
 
+// Forget drops the per-chat override for chatID (used when a chat is deleted).
+func (s *Store) Forget(chatID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	chatID = strings.TrimSpace(chatID)
+	if _, ok := s.modes[chatID]; chatID == "" || !ok {
+		return nil
+	}
+	delete(s.modes, chatID)
+	return s.saveLocked()
+}
+
 // Default returns the global default mode for new chats.
 func (s *Store) Default() Mode {
 	s.mu.Lock()

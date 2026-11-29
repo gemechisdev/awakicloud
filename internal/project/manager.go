@@ -102,6 +102,9 @@ type BlobStore interface {
 	SaveArchive(ctx context.Context, meta Meta, zip []byte) error
 	LoadArchive(ctx context.Context, slug string) (Meta, []byte, error)
 	ListArchives(ctx context.Context) ([]Meta, error)
+	// DeleteArchive removes the archive for slug. Deleting a missing archive is
+	// not an error.
+	DeleteArchive(ctx context.Context, slug string) error
 }
 
 // Manager owns local project dirs under dataDir/projects.
@@ -474,6 +477,38 @@ func (m *Manager) SyncIfTreeChanged(ctx context.Context, slug string, lastEditor
 	_ = m.writeMeta(meta)
 	stateFor(slug).setLastSync(meta.UpdatedAt)
 	return true, meta, nil
+}
+
+// Delete permanently removes a project: the archive in the durable backend
+// first (so a failure leaves everything intact and the delete can be retried),
+// then the local working tree and in-memory sync state. Chats bound to the
+// project are the caller's responsibility.
+func (m *Manager) Delete(ctx context.Context, slug string) error {
+	slug = strings.TrimSpace(slug)
+	if !validSlug(slug) {
+		return fmt.Errorf("invalid project slug %q", slug)
+	}
+	if m.blobs != nil {
+		if err := m.blobs.DeleteArchive(ctx, slug); err != nil {
+			return fmt.Errorf("delete archive: %w", err)
+		}
+	}
+	if err := os.RemoveAll(m.ProjectDir(slug)); err != nil {
+		return fmt.Errorf("remove project files: %w", err)
+	}
+	psMu.Lock()
+	delete(projectStates, slug)
+	psMu.Unlock()
+	m.touch()
+	return nil
+}
+
+// RemoveScratch deletes a chat's scratch workspace. Missing is fine.
+func (m *Manager) RemoveScratch(chatID string) error {
+	if !validSlug(chatID) {
+		return nil
+	}
+	return os.RemoveAll(filepath.Join(m.scratchRoot(), chatID))
 }
 
 // ListLocal returns projects present on disk.

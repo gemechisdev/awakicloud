@@ -119,6 +119,35 @@ func (s *LocalStore) ListChats() ([]store.ChatInfo, error) {
 	return out, nil
 }
 
+// DeleteChat removes a chat's metadata and message log from every date
+// directory. It is idempotent.
+func (s *LocalStore) DeleteChat(id string) error {
+	id = strings.TrimSpace(id)
+	if id == "" || id != filepath.Base(id) || strings.Contains(id, "..") {
+		return fmt.Errorf("invalid chat id %q", id)
+	}
+	dateDirs, err := os.ReadDir(s.chatsDir())
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	var firstErr error
+	for _, dd := range dateDirs {
+		if !dd.IsDir() {
+			continue
+		}
+		for _, name := range []string{id + ".json", id + ".messages.jsonl"} {
+			p := filepath.Join(s.chatsDir(), dd.Name(), name)
+			if err := os.Remove(p); err != nil && !os.IsNotExist(err) && firstErr == nil {
+				firstErr = err
+			}
+		}
+	}
+	return firstErr
+}
+
 func (s *LocalStore) ListChatsByProject(slug string) ([]store.ChatInfo, error) {
 	all, err := s.ListChats()
 	if err != nil {

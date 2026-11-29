@@ -597,6 +597,7 @@ func (e *Engine) uiChatCard(ctx context.Context, msg channel.Message, fullID, ba
 	if isCur {
 		rows = append(rows, []channel.Button{{Text: "📂 Files", CallbackData: "files:d:0"}})
 	}
+	rows = append(rows, []channel.Button{{Text: "🗑 Delete chat", CallbackData: cb("cdel", ref)}})
 	back := scopeAll
 	if slug != "" {
 		back = scopeProject(slug)

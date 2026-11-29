@@ -32,7 +32,7 @@ func NewManager(st store.Store, client llm.LLM) *Manager {
 	return &Manager{
 		store:   st,
 		llm:     client,
-		bgGuard: bgGuard{bgRunning: make(map[string]bool)},
+		bgGuard: bgGuard{bgRunning: make(map[string]bool), deleted: make(map[string]bool)},
 	}
 }
 
@@ -232,6 +232,29 @@ func (m *Manager) Bind(id string, p Project) (*store.Chat, error) {
 		return nil, err
 	}
 	return ch, nil
+}
+
+// Delete permanently removes a chat and its messages. When the chat was the
+// active one, a fresh general chat becomes active so the mapping never points
+// at a missing chat; wasActive reports that.
+func (m *Manager) Delete(id string) (wasActive bool, err error) {
+	ch, err := m.Get(id)
+	if err != nil {
+		return false, err
+	}
+	wasActive = ch.ID == m.ActiveID()
+	// Mark first so an in-flight background summary cannot re-save the chat.
+	m.markDeleted(ch.ID)
+	if err := m.store.DeleteChat(ch.ID); err != nil {
+		m.unmarkDeleted(ch.ID)
+		return false, fmt.Errorf("delete chat: %w", err)
+	}
+	if wasActive {
+		if _, err := m.createAndMap(); err != nil {
+			return true, fmt.Errorf("chat deleted, but starting a new one failed: %w", err)
+		}
+	}
+	return wasActive, nil
 }
 
 // Rename sets a user-chosen title; the background summariser will not

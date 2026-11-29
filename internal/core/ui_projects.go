@@ -355,6 +355,7 @@ func (e *Engine) uiProjectDetail(ctx context.Context, msg channel.Message, slug,
 		{Text: "📌 Use for current chat", CallbackData: cb("pmv", slug)},
 		{Text: "✏ Rename", CallbackData: cb("pren", slug)},
 	})
+	rows = append(rows, []channel.Button{{Text: "🗑 Delete project", CallbackData: cb("pdel", slug)}})
 	rows = append(rows, []channel.Button{
 		{Text: "⬅ Projects", CallbackData: cb("projects", "0")},
 		{Text: "🏠 Home", CallbackData: cb("home")},

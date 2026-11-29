@@ -53,6 +53,12 @@ func (p *ProjectBlob) LoadArchive(ctx context.Context, slug string) (project.Met
 	return meta, data, nil
 }
 
+// DeleteArchive deletes the Telegram document and the index entry.
+func (p *ProjectBlob) DeleteArchive(ctx context.Context, slug string) error {
+	_ = ctx
+	return p.s.deleteRecord("project", slug)
+}
+
 func (p *ProjectBlob) ListArchives(ctx context.Context) ([]project.Meta, error) {
 	entries := p.s.idx.list("project")
 	out := make([]project.Meta, 0, len(entries))

@@ -325,6 +325,19 @@ func (s *UserStore) ListChatsByProject(slug string) ([]store.ChatInfo, error) {
 	return s.local.ListChatsByProject(slug)
 }
 
+// DeleteChat removes the local copy and the channel records.
+func (s *UserStore) DeleteChat(id string) error {
+	if err := s.local.DeleteChat(id); err != nil {
+		return err
+	}
+	e1 := s.deleteRec("chat", id)
+	e2 := s.deleteRec("chat_msgs", id)
+	if e1 != nil {
+		return e1
+	}
+	return e2
+}
+
 func (s *UserStore) GetActiveChatID() (string, error) { return s.local.GetActiveChatID() }
 
 func (s *UserStore) SetActiveChatID(id string) error {

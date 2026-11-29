@@ -25,6 +25,12 @@ func (d *DBSyncAPI) SendDocument(ctx context.Context, chatID int64, filename str
 	return d.a.sendDocument(ctx, chatID, filename, data, caption)
 }
 
+// DeleteMessage removes a storage-channel message (used when a project's
+// archive is deleted).
+func (d *DBSyncAPI) DeleteMessage(ctx context.Context, chatID int64, messageID int) error {
+	return d.a.deleteMessage(ctx, chatID, messageID)
+}
+
 func (d *DBSyncAPI) PinMessage(ctx context.Context, chatID int64, messageID int) error {
 	return d.a.pinMessage(ctx, chatID, messageID)
 }

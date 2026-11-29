@@ -298,6 +298,20 @@ func (s *Store) ListChatsByProject(slug string) ([]store.ChatInfo, error) {
 	return s.local.ListChatsByProject(slug)
 }
 
+// DeleteChat removes the local copy and the Telegram records (best effort on
+// the remote side; the local index entry is always dropped).
+func (s *Store) DeleteChat(id string) error {
+	if err := s.local.DeleteChat(id); err != nil {
+		return err
+	}
+	e1 := s.deleteRecord("chat", id)
+	e2 := s.deleteRecord("chat_msgs", id)
+	if e1 != nil {
+		return e1
+	}
+	return e2
+}
+
 func (s *Store) GetActiveChatID() (string, error) { return s.local.GetActiveChatID() }
 func (s *Store) SetActiveChatID(id string) error {
 	if err := s.local.SetActiveChatID(id); err != nil {

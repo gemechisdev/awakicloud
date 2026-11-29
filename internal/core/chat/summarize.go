@@ -73,7 +73,7 @@ func (m *Manager) Close(ctx context.Context, ch *store.Chat) error {
 		}
 	}
 	ch.Close()
-	return ch.Save()
+	return m.save(ch)
 }
 
 func (m *Manager) summarize(ctx context.Context, ch *store.Chat) {
@@ -84,7 +84,7 @@ func (m *Manager) summarize(ctx context.Context, ch *store.Chat) {
 	if m.llm == nil {
 		if ch.Title == "" {
 			ch.Title = TruncTitle(messages[0].Content)
-			if err := ch.Save(); err != nil {
+			if err := m.save(ch); err != nil {
 				log.Warn().Err(err).Str("chat", ch.ID).Msg("chat title not persisted")
 			}
 		}
@@ -127,7 +127,7 @@ func (m *Manager) summarize(ctx context.Context, ch *store.Chat) {
 	ch.Summary = result.Summary
 	ch.Tags = result.Tags
 
-	if err := ch.Save(); err != nil {
+	if err := m.save(ch); err != nil {
 		log.Error().Err(err).Str("chat", ch.ID).Msg("chat: failed to save after summarization")
 	}
 	log.Info().Str("chat", ch.ID).Int("user_turns", ch.UserTurns).Str("title", ch.Title).Msg("chat: summarized")
@@ -149,4 +149,34 @@ func parseSummaryJSON(text string) summaryResult {
 type bgGuard struct {
 	bgMu      sync.Mutex
 	bgRunning map[string]bool
+	deleted   map[string]bool // ids removed via Delete; background saves must not resurrect them
+}
+
+func (m *Manager) markDeleted(id string) {
+	m.bgMu.Lock()
+	if m.deleted == nil {
+		m.deleted = make(map[string]bool)
+	}
+	m.deleted[id] = true
+	m.bgMu.Unlock()
+}
+
+func (m *Manager) unmarkDeleted(id string) {
+	m.bgMu.Lock()
+	delete(m.deleted, id)
+	m.bgMu.Unlock()
+}
+
+func (m *Manager) isDeleted(id string) bool {
+	m.bgMu.Lock()
+	defer m.bgMu.Unlock()
+	return m.deleted[id]
+}
+
+// save persists ch unless it has been deleted in the meantime.
+func (m *Manager) save(ch *store.Chat) error {
+	if m.isDeleted(ch.ID) {
+		return nil
+	}
+	return ch.Save()
 }

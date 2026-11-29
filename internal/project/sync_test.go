@@ -26,6 +26,11 @@ func (b *memBlobs) LoadArchive(_ context.Context, slug string) (Meta, []byte, er
 	return m, b.data[slug], nil
 }
 func (b *memBlobs) ListArchives(context.Context) ([]Meta, error) { return nil, nil }
+func (b *memBlobs) DeleteArchive(_ context.Context, slug string) error {
+	delete(b.meta, slug)
+	delete(b.data, slug)
+	return nil
+}
 
 // A file changed WITHOUT MarkDirty (bash / external write) must be synced.
 func TestAutoSyncDetectsChangesNotMarkedDirty(t *testing.T) {
