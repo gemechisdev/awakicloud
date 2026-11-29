@@ -484,6 +484,13 @@ func withUndo(s Screen, seq int) Screen {
 	}
 	row := []Button{{Text: "↩ Undo", CallbackData: cbSimple(KindUndo, seq)}}
 	s.Rows = append([][]Button{row}, s.Rows...)
+	if len(s.Titles) > 0 { // every row moved down by one
+		shifted := make(map[int]string, len(s.Titles))
+		for i, t := range s.Titles {
+			shifted[i+1] = t
+		}
+		s.Titles = shifted
+	}
 	return s
 }
 

@@ -17,6 +17,10 @@ type Button struct {
 type KeyboardMessage struct {
 	Text string
 	Rows [][]Button
+	// RowTitles optionally names a group of rows: the title at index i is shown
+	// above Rows[i] on rich screens (as a divider + bold label). Classic inline
+	// keyboards have no room for headings and ignore it.
+	RowTitles map[int]string
 	// ReplyKeyboard is a persistent bottom reply keyboard (label rows).
 	ReplyKeyboard [][]string
 	// RemoveReplyKeyboard clears the persistent keyboard when true.

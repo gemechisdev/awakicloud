@@ -237,7 +237,7 @@ func (c *Channel) SendKeyboardToOwner(ctx context.Context, km channel.KeyboardMe
 // km.Text is treated as Markdown and converted to Rich HTML before send so
 // **bold**, `code`, lists, etc. render correctly (never as raw asterisks).
 func (c *Channel) SendRichScreen(ctx context.Context, km channel.KeyboardMessage, editMsgID int) (int, error) {
-	return c.sendRichScreen(ctx, c.ownerID, km.Text, km.Rows, editMsgID)
+	return c.sendRichScreen(ctx, c.ownerID, km.Text, km.Rows, km.RowTitles, editMsgID)
 }
 
 // SendOrEditKeyboardToOwner edits the callback message when editMsgID > 0.
@@ -274,7 +274,7 @@ func markdownToTelegramHTML(md string) (html string, plain string) {
 // sendRichScreen sends a Rich Message with HTML body and rich <tg-button-row>
 // buttons instead of legacy inline keyboards. Used for UI screens that benefit
 // from rich styling (tables, drawers, styled buttons).
-func (c *Channel) sendRichScreen(ctx context.Context, chatID int64, markdownText string, rows [][]channel.Button, editMsgID int) (int, error) {
+func (c *Channel) sendRichScreen(ctx context.Context, chatID int64, markdownText string, rows [][]channel.Button, titles map[int]string, editMsgID int) (int, error) {
 	// ALWAYS convert Markdown → HTML first. Sending markdown as contentType
 	// "html" leaves **asterisks** visible (see /start welcome screen bug).
 	bodyHTML, bodyPlain := markdownToTelegramHTML(markdownText)
@@ -284,7 +284,9 @@ func (c *Channel) sendRichScreen(ctx context.Context, chatID int64, markdownText
 	}
 
 	// Convert channel.Button rows to <tg-button-row> HTML
-	var buttonHTML strings.Builder
+	// (grouped under km.RowTitles headings, with blank filler cells dropped —
+	// see rich.ScreenButtons).
+	var specRows [][]map[string]string
 	for _, row := range rows {
 		var btns []map[string]string
 		for _, btn := range row {
@@ -309,15 +311,14 @@ func (c *Channel) sendRichScreen(ctx context.Context, chatID int64, markdownText
 			}
 			btns = append(btns, spec)
 		}
-		if len(btns) > 0 {
-			buttonHTML.WriteString(rich.ButtonRow(btns, "center"))
-			buttonHTML.WriteString("\n")
-		}
+		// Keep empty rows too: titles are keyed by the original row index.
+		specRows = append(specRows, btns)
 	}
+	buttonHTML := rich.ScreenButtons(specRows, titles, "center")
 
 	body := bodyHTML
-	if buttonHTML.Len() > 0 {
-		body += "\n" + buttonHTML.String()
+	if buttonHTML != "" {
+		body += "\n" + buttonHTML
 	}
 	body = rich.EnsureSafeLength(body)
 	isRTL := rich.NeedsRTL(markdownText)

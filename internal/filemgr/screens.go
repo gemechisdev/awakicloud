@@ -21,6 +21,9 @@ type Button struct {
 type Screen struct {
 	Text string
 	Rows [][]Button
+	// Titles optionally names a group of rows: Titles[i] heads Rows[i]. Rich
+	// surfaces draw it as a labelled section; classic keyboards ignore it.
+	Titles map[int]string
 }
 
 // Options tunes what a screen offers.
@@ -337,8 +340,13 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 			meta += " · dotfiles hidden"
 		}
 		b.WriteString(meta + "\n\n")
+		// A table (rich screens render it natively; classic ones degrade to
+		// bullets) so name and size line up in columns. Table cells hold
+		// text only — Telegram does not allow buttons inside them — so the
+		// tap targets stay in the button grid below.
+		b.WriteString("| Name | Size |\n|---|---|\n")
 		for _, e := range visible {
-			b.WriteString("- " + entryLine(e) + "\n")
+			b.WriteString(entryRow(e) + "\n")
 		}
 		if l.Truncated {
 			fmt.Fprintf(&b, "\n⚠️ Too many entries — showing the first %d. Ask the agent to search (glob_files) or open a subfolder directly with /files <path>.\n", MaxList)
@@ -357,7 +365,11 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 			cells = append(cells, Button{Text: "📄 " + trunc(e.Name, GridLabelRunes), CallbackData: cbFile(childID, 0)})
 		}
 	}
+	titles := map[int]string{}
 	rows := gridRows(cells)
+	if len(rows) > 0 {
+		titles[0] = "Open"
+	}
 	if pages > 1 {
 		var pager []Button
 		if page > 0 {
@@ -369,6 +381,7 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		}
 		rows = append(rows, pager)
 	}
+	titles[len(rows)] = "Browse"
 	var nav []Button
 	if abs != root {
 		parent := m.touch(filepath.Dir(abs))
@@ -401,6 +414,7 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 	}
 	rows = append(rows, viewRow)
 	if opts.AllowWrite {
+		titles[len(rows)] = "Edit"
 		w := []Button{
 			{Text: "➕ File", CallbackData: cbSimple(KindNewFile, self)},
 			{Text: "➕ Folder", CallbackData: cbSimple(KindNewDir, self)},
@@ -423,6 +437,9 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		}
 	}
 	if opts.AllowDelete && abs != root {
+		if _, ok := titles[len(rows)-1]; !ok && !opts.AllowWrite {
+			titles[len(rows)] = "Edit" // delete without the other edit tools
+		}
 		rows = append(rows, []Button{{Text: "🗑 Delete folder", CallbackData: cbSimple(KindDelAsk, self)}})
 	}
 	var nav2 []Button
@@ -430,9 +447,10 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		nav2 = append(nav2, Button{Text: "🏠 Root", CallbackData: cbDir(0, 0)})
 	}
 	nav2 = append(nav2, Button{Text: "⬅ Home", CallbackData: "ui:home"})
+	titles[len(rows)] = "Go to"
 	rows = append(rows, nav2)
 
-	return Screen{Text: strings.TrimRight(b.String(), "\n"), Rows: rows}
+	return Screen{Text: strings.TrimRight(b.String(), "\n"), Rows: rows, Titles: titles}
 }
 
 // gridRows lays cells out GridCols per row. An odd last cell is padded with a
@@ -465,6 +483,22 @@ func numberLines(text string, first, last int) string {
 		ls[i] = fmt.Sprintf("%*d│ %s", w, first+i, ls[i])
 	}
 	return strings.Join(ls, "\n")
+}
+
+// entryRow is one markdown table row for the folder listing. Cells are
+// text-only on Telegram. A "|" inside a name would split the cell, so it is
+// swapped for a look-alike (the button keeps the real name); code() already
+// neutralises backticks and control characters.
+func entryRow(e Entry) string {
+	name := strings.ReplaceAll(e.Name, "|", "¦")
+	switch {
+	case e.Outside:
+		return "| 🔗 " + code(name) + " | outside workspace |"
+	case e.Dir:
+		return "| 📁 " + code(name+"/") + " | — |"
+	default:
+		return "| 📄 " + code(name) + " | " + HumanSize(e.Size) + " |"
+	}
 }
 
 func entryLine(e Entry) string {

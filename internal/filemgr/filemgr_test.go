@@ -312,7 +312,7 @@ func TestDirScreenRoot(t *testing.T) {
 	if !strings.Contains(s.Text, "📂 `"+filepath.Base(root)+"`") {
 		t.Fatalf("header missing:\n%s", s.Text)
 	}
-	for _, want := range []string{"`src/`", "`main.go` · ", "`.hidden`"} {
+	for _, want := range []string{"| Name | Size |", "| 📁 `src/` | — |", "| 📄 `main.go` | 29 B |", "`.hidden`"} {
 		if !strings.Contains(s.Text, want) {
 			t.Errorf("text missing %q:\n%s", want, s.Text)
 		}
@@ -905,7 +905,7 @@ func TestWeirdFileNamesDoNotBreakMarkdown(t *testing.T) {
 		t.Fatal("backtick must be neutralised")
 	}
 	for _, line := range strings.Split(s.Text, "\n") {
-		if strings.Contains(line, "ird") && !strings.HasPrefix(line, "- ") {
+		if strings.Contains(line, "ird") && !strings.HasPrefix(line, "| ") {
 			t.Fatalf("newline in name split the entry: %q", line)
 		}
 	}

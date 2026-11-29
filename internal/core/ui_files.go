@@ -209,5 +209,5 @@ func filesKeyboard(s filemgr.Screen) channel.KeyboardMessage {
 		}
 		rows = append(rows, row)
 	}
-	return channel.KeyboardMessage{Text: s.Text, Rows: rows}
+	return channel.KeyboardMessage{Text: s.Text, Rows: rows, RowTitles: s.Titles}
 }

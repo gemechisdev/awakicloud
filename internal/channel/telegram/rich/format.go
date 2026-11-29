@@ -606,6 +606,55 @@ func ButtonRow(buttons []map[string]string, align string) string {
 	return b.String()
 }
 
+// IsBlankButton reports whether b is a layout filler: a no-op button whose
+// label is only blanks (e.g. the U+2800 braille blank that keeps classic inline
+// keyboards evenly wide). On a rich screen it would show as an empty pill.
+func IsBlankButton(b map[string]string) bool {
+	if b["data"] != "ui:noop" {
+		return false
+	}
+	label, ok := b["label"]
+	if !ok {
+		label = b["text"]
+	}
+	return strings.Trim(label, " \t⠀​ ") == ""
+}
+
+// SectionTitle renders a divider and a bold label that head a group of buttons.
+func SectionTitle(title string) string {
+	return "<hr/>\n<p><b>" + escapeHTML(title) + "</b></p>\n"
+}
+
+// ScreenButtons renders the button rows of a screen. titles maps a row index
+// to the heading shown above that row; filler buttons are dropped and rows
+// left empty are skipped, in which case their heading moves on to the next row
+// that is drawn. Rows beyond the Bot API's 8-per-row limit are cut by ButtonRow.
+func ScreenButtons(rows [][]map[string]string, titles map[int]string, align string) string {
+	var b strings.Builder
+	pending := ""
+	for i, row := range rows {
+		if t, ok := titles[i]; ok {
+			pending = t
+		}
+		kept := make([]map[string]string, 0, len(row))
+		for _, btn := range row {
+			if !IsBlankButton(btn) {
+				kept = append(kept, btn)
+			}
+		}
+		if len(kept) == 0 {
+			continue
+		}
+		if pending != "" {
+			b.WriteString(SectionTitle(pending))
+			pending = ""
+		}
+		b.WriteString(ButtonRow(kept, align))
+		b.WriteString("\n")
+	}
+	return b.String()
+}
+
 // CopyButton returns a single tap-to-copy button (copy_text type).
 func CopyButton(label, copyText string) string {
 	return ButtonRow([]map[string]string{

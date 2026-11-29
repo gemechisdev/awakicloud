@@ -341,3 +341,58 @@ func TestNewCallbacksParse(t *testing.T) {
 		t.Error("extra segment must fail")
 	}
 }
+
+// The folder screen groups its buttons under titles that rich surfaces draw as
+// labelled sections; each title must point at the first row of its group.
+func TestDirScreenTitlesHeadTheirGroups(t *testing.T) {
+	root := t.TempDir()
+	os.WriteFile(filepath.Join(root, "a.txt"), []byte("x"), 0o644)
+	os.Mkdir(filepath.Join(root, "sub"), 0o755)
+	m := New()
+	m.SetRoot(root)
+
+	// title -> a label that must appear in the first row of that group
+	want := map[string]string{"Open": "📁 sub", "Browse": "Refresh", "Edit": "➕ File", "Go to": "Home"}
+	s := m.Dir(0, 0, rw)
+	got := map[string]bool{}
+	for i, title := range s.Titles {
+		if i < 0 || i >= len(s.Rows) {
+			t.Fatalf("title %q points past the rows: %d", title, i)
+		}
+		label, ok := want[title]
+		if !ok {
+			t.Fatalf("unexpected title %q", title)
+		}
+		found := false
+		for _, b := range s.Rows[i] {
+			found = found || strings.Contains(b.Text, label)
+		}
+		if !found {
+			t.Errorf("title %q heads a row without %q: %+v", title, label, s.Rows[i])
+		}
+		got[title] = true
+	}
+	for title := range want {
+		if !got[title] {
+			t.Errorf("missing group %q in %v", title, s.Titles)
+		}
+	}
+
+	// read-only mode has no Edit group
+	for _, title := range m.Dir(0, 0, Options{}).Titles {
+		if title == "Edit" {
+			t.Fatal("read-only mode must not show an Edit group")
+		}
+	}
+}
+
+func TestWithUndoShiftsTitles(t *testing.T) {
+	s := Screen{Rows: [][]Button{{{Text: "a"}}, {{Text: "b"}}}, Titles: map[int]string{0: "One", 1: "Two"}}
+	got := withUndo(s, 3)
+	if got.Titles[1] != "One" || got.Titles[2] != "Two" || len(got.Titles) != 2 {
+		t.Fatalf("titles not shifted with the new first row: %v", got.Titles)
+	}
+	if got.Rows[0][0].Text != "↩ Undo" {
+		t.Fatalf("undo row missing: %+v", got.Rows[0])
+	}
+}
