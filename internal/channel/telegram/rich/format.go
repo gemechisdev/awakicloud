@@ -655,6 +655,48 @@ func ScreenButtons(rows [][]map[string]string, titles map[int]string, align stri
 	return b.String()
 }
 
+// isNavButton reports whether b only moves around (Home / Back / Up / Root).
+func isNavButton(b map[string]string) bool {
+	label := strings.TrimSpace(b["label"])
+	if label == "" {
+		label = strings.TrimSpace(b["text"])
+	}
+	for _, p := range []string{"⬅", "◀", "🏠", "⬆️ Up", "⬆️ Folder", "🔙"} {
+		if strings.HasPrefix(label, p) {
+			return true
+		}
+	}
+	return b["data"] == "ui:home"
+}
+
+// AutoNavTitles titles the trailing run of navigation-only rows "Go to" for
+// screens that define no sections of their own. It does nothing when the
+// screen is a single row, or when no trailing row is pure navigation.
+func AutoNavTitles(rows [][]map[string]string) map[int]string {
+	first := len(rows)
+	for i := len(rows) - 1; i >= 0; i-- {
+		row := rows[i]
+		if len(row) == 0 {
+			break
+		}
+		allNav := true
+		for _, b := range row {
+			if !isNavButton(b) {
+				allNav = false
+				break
+			}
+		}
+		if !allNav {
+			break
+		}
+		first = i
+	}
+	if first == len(rows) || first == 0 {
+		return nil
+	}
+	return map[int]string{first: "Go to"}
+}
+
 // CopyButton returns a single tap-to-copy button (copy_text type).
 func CopyButton(label, copyText string) string {
 	return ButtonRow([]map[string]string{

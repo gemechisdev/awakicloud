@@ -167,8 +167,8 @@ func TestRecentFiles(t *testing.T) {
 		write(t, root, fmt.Sprintf("r%d.txt", i), "x")
 		m.Open(fmt.Sprintf("r%d.txt", i), rw)
 	}
-	if n := strings.Count(m.RecentScreen(rw).Text, "\n- "); n != MaxRecent {
-		t.Fatalf("recent cap: %d", n+1)
+	if n := strings.Count(m.RecentScreen(rw).Text, "\n| 📄"); n != MaxRecent {
+		t.Fatalf("recent cap: %d", n)
 	}
 	b := findBtn(t, m.RecentScreen(rw), "r19.txt")
 	if act(t, b.CallbackData).Kind != KindFile {
@@ -239,6 +239,33 @@ func TestNewReadOnlyCallbacksParse(t *testing.T) {
 	for _, d := range []string{"files:find:3", "files:zip:3", "files:rec:0"} {
 		if _, err := ParseCallback(d); err != nil {
 			t.Errorf("%s: %v", d, err)
+		}
+	}
+}
+
+func TestSearchAndRecentScreensHaveTablesAndTitles(t *testing.T) {
+	m, _ := searchTree(t)
+	m.Open("main.go", rw)
+	r := m.RecentScreen(rw)
+	if !strings.Contains(r.Text, "| File |") || r.Titles[0] != "Open" || r.Titles[len(r.Rows)-1] != "Go to" {
+		t.Fatalf("recent: %q %v", r.Text, r.Titles)
+	}
+	s := m.SearchScreen(0, "main", rw)
+	if !strings.Contains(s.Text, "| Result | Match |") {
+		t.Fatalf("search table missing:\n%s", s.Text)
+	}
+	for i := range s.Titles {
+		if i < 0 || i >= len(s.Rows) {
+			t.Fatalf("title index %d outside %d rows", i, len(s.Rows))
+		}
+	}
+	f := m.File(m.touch(filepath.Join(m.Root(), "main.go")), 0, rw)
+	if f.Titles[0] != "File" || f.Titles[len(f.Rows)-1] != "Manage" {
+		t.Fatalf("file view titles: %v", f.Titles)
+	}
+	for i := range f.Titles {
+		if i < 0 || i >= len(f.Rows) {
+			t.Fatalf("file title index %d outside %d rows", i, len(f.Rows))
 		}
 	}
 }

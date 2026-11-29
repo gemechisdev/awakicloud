@@ -181,14 +181,17 @@ func (m *Manager) SearchScreen(dirID int, query string, opts Options) Screen {
 		b.WriteString("No matches.")
 		return Screen{Text: b.String(), Rows: [][]Button{back}}
 	}
+	// Table cells are text-only on Telegram, so the tap targets stay in the
+	// button grid below; "|" would split a cell, hence cellSafe.
+	b.WriteString("| Result | Match |\n|---|---|\n")
 	for _, h := range hits {
 		switch {
 		case h.Dir:
-			b.WriteString("- 📁 " + code(h.Rel+"/") + "\n")
+			b.WriteString("| 📁 " + code(cellSafe(h.Rel)+"/") + " | — |\n")
 		case h.Line == 0:
-			b.WriteString("- 📄 " + code(h.Rel) + "\n")
+			b.WriteString("| 📄 " + code(cellSafe(h.Rel)) + " | name |\n")
 		default:
-			fmt.Fprintf(&b, "- 📄 %s — %s\n", code(fmt.Sprintf("%s:%d", h.Rel, h.Line)), code(trunc(h.Snippet, 60)))
+			fmt.Fprintf(&b, "| 📄 %s | %s |\n", code(cellSafe(fmt.Sprintf("%s:%d", h.Rel, h.Line))), code(cellSafe(trunc(h.Snippet, 60))))
 		}
 	}
 	if truncated {
@@ -209,8 +212,13 @@ func (m *Manager) SearchScreen(dirID int, query string, opts Options) Screen {
 			cells = append(cells, Button{Text: "📄 " + trunc(filepath.Base(h.Path), GridLabelRunes), CallbackData: cbFile(id, 0)})
 		}
 	}
-	rows := append(gridRows(cells), back)
-	return Screen{Text: strings.TrimRight(b.String(), "\n"), Rows: rows}
+	grid := gridRows(cells)
+	rows := append(grid, back)
+	titles := map[int]string{len(grid): "Go to"}
+	if len(grid) > 0 {
+		titles[0] = "Open"
+	}
+	return Screen{Text: strings.TrimRight(b.String(), "\n"), Rows: rows, Titles: titles}
 }
 
 // ------------------------------------------------------------------- recent
@@ -238,19 +246,29 @@ func (m *Manager) RecentScreen(opts Options) Screen {
 	nav := []Button{{Text: "🏠 Root", CallbackData: cbDir(0, 0)}, {Text: "⬅ Home", CallbackData: "ui:home"}}
 	var b strings.Builder
 	b.WriteString("🕘 **Recent files**\n\n")
+	var rowsText []string
 	var cells []Button
 	for _, p := range recent {
 		if _, err := os.Stat(p); err != nil || checkInside(m.Root(), p) != nil {
 			continue
 		}
-		b.WriteString("- 📄 " + code(m.Rel(p)) + "\n")
+		rowsText = append(rowsText, "| 📄 "+code(cellSafe(m.Rel(p)))+" |")
 		cells = append(cells, Button{Text: "📄 " + trunc(filepath.Base(p), GridLabelRunes), CallbackData: cbFile(m.register(p), 0)})
 	}
 	if len(cells) == 0 {
 		return Screen{Text: "🕘 **Recent files**\n\nNothing opened yet in this session.", Rows: [][]Button{nav}}
 	}
-	return Screen{Text: strings.TrimRight(b.String(), "\n"), Rows: append(gridRows(cells), nav)}
+	b.WriteString("| File |\n|---|\n" + strings.Join(rowsText, "\n"))
+	grid := gridRows(cells)
+	return Screen{
+		Text:   strings.TrimRight(b.String(), "\n"),
+		Rows:   append(grid, nav),
+		Titles: map[int]string{0: "Open", len(grid): "Go to"},
+	}
 }
+
+// cellSafe keeps a value from splitting a markdown table cell.
+func cellSafe(s string) string { return strings.ReplaceAll(s, "|", "¦") }
 
 // ---------------------------------------------------------------------- zip
 

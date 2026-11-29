@@ -63,6 +63,7 @@ func mainMenuKeyboard(current string) channel.KeyboardMessage {
 				{Text: "👨‍💻 Developer", URL: "tg://user?id=8345389653"},
 			},
 		},
+		RowTitles: map[int]string{0: "Chat & projects", 2: "Setup", 3: "Work", 5: "Help"},
 		ReplyKeyboard: [][]string{
 			{navNewChat, navChats},
 			{navProjects, navFiles},
@@ -87,6 +88,7 @@ func settingsKeyboard() channel.KeyboardMessage {
 			{{Text: "📤 Export data", CallbackData: "ui:export"}, {Text: "📥 Import data", CallbackData: "ui:import"}},
 			{{Text: "⬅ Home", CallbackData: "ui:home"}},
 		},
+		RowTitles: map[int]string{0: "Workspace", 1: "AI & tools", 5: "Automation & access", 8: "Agent identity", 9: "Data", 10: "Go to"},
 	}
 }
 

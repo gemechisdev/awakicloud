@@ -314,6 +314,9 @@ func (c *Channel) sendRichScreen(ctx context.Context, chatID int64, markdownText
 		// Keep empty rows too: titles are keyed by the original row index.
 		specRows = append(specRows, btns)
 	}
+	if len(titles) == 0 {
+		titles = rich.AutoNavTitles(specRows) // screens without sections still get a "Go to" footer
+	}
 	buttonHTML := rich.ScreenButtons(specRows, titles, "center")
 
 	body := bodyHTML

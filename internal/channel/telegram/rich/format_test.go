@@ -116,3 +116,27 @@ func TestIsBlankButton(t *testing.T) {
 		}
 	}
 }
+
+func TestAutoNavTitles(t *testing.T) {
+	item := []map[string]string{{"data": "x:1", "label": "📄 a"}}
+	home := []map[string]string{{"data": "ui:home", "label": "⬅ Home"}}
+	nav := []map[string]string{{"data": "d", "label": "🏠 Root"}, {"data": "ui:home", "label": "⬅ Home"}}
+	mixed := []map[string]string{{"data": "d", "label": "🔄 Refresh"}, {"data": "ui:home", "label": "⬅ Home"}}
+
+	if got := AutoNavTitles([][]map[string]string{item, item, nav}); got[2] != "Go to" || len(got) != 1 {
+		t.Fatalf("trailing nav row must be titled: %v", got)
+	}
+	if got := AutoNavTitles([][]map[string]string{item, home, nav}); got[1] != "Go to" || len(got) != 1 {
+		t.Fatalf("a run of nav rows gets one title at its start: %v", got)
+	}
+	for name, rows := range map[string][][]map[string]string{
+		"only a nav row": {home},
+		"no nav footer":  {item, item},
+		"mixed last row": {item, mixed},
+		"empty":          nil,
+	} {
+		if got := AutoNavTitles(rows); got != nil {
+			t.Fatalf("%s: want no titles, got %v", name, got)
+		}
+	}
+}

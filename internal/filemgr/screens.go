@@ -490,7 +490,7 @@ func numberLines(text string, first, last int) string {
 // swapped for a look-alike (the button keeps the real name); code() already
 // neutralises backticks and control characters.
 func entryRow(e Entry) string {
-	name := strings.ReplaceAll(e.Name, "|", "¦")
+	name := cellSafe(e.Name)
 	switch {
 	case e.Outside:
 		return "| 🔗 " + code(name) + " | outside workspace |"
@@ -584,6 +584,7 @@ func (m *Manager) File(id, line int, opts Options) Screen {
 	if pg.First > 1 {
 		reload = cbF(self, pg.First)
 	}
+	titles := map[int]string{0: "File"}
 	rows = append(rows, []Button{copyBtn, {Text: "🔄 Reload", CallbackData: reload}, {Text: "📤 Send file", CallbackData: cbSimple(KindSend, self)}})
 	if !pg.Binary && !pg.Empty {
 		var paging []Button
@@ -591,6 +592,7 @@ func (m *Manager) File(id, line int, opts Options) Screen {
 		if opts.Numbers {
 			toggle = Button{Text: "🔢 Off", CallbackData: cbFile(self, pg.First)}
 		}
+		titles[len(rows)] = "Read"
 		paging = append(paging, toggle)
 		if pg.First > 1 {
 			paging = append(paging, Button{Text: "⏮ Start", CallbackData: cbF(self, 0)})
@@ -601,6 +603,7 @@ func (m *Manager) File(id, line int, opts Options) Screen {
 		rows = append(rows, paging)
 	}
 	parent := m.touch(filepath.Dir(abs))
+	titles[len(rows)] = "Edit"
 	rows = append(rows, []Button{
 		{Text: "⬆️ Folder", CallbackData: cbDir(parent, 0)},
 		{Text: "✏️ Ask agent to edit", CallbackData: cbSimple(KindEdit, self)},
@@ -620,9 +623,10 @@ func (m *Manager) File(id, line int, opts Options) Screen {
 		last = append(last, Button{Text: "🗑 Delete", CallbackData: cbSimple(KindDelAsk, self)})
 	}
 	last = append(last, Button{Text: "⬅ Home", CallbackData: "ui:home"})
+	titles[len(rows)] = "Manage"
 	rows = append(rows, last)
 
-	return Screen{Text: strings.TrimRight(b.String(), "\n"), Rows: rows}
+	return Screen{Text: strings.TrimRight(b.String(), "\n"), Rows: rows, Titles: titles}
 }
 
 // ------------------------------------------------------------------- delete
