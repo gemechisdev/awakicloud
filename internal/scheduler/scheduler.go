@@ -337,8 +337,22 @@ func (s *Scheduler) makeRunner(id, command, skill string) func() {
 	return func() {
 		s.mu.Lock()
 		task, ok := s.tasks[id]
+		exec := s.executor
 		s.mu.Unlock()
 		if !ok {
+			return
+		}
+
+		// Overdue one-shot tasks restored at boot fire immediately, which can
+		// be before main wires the executor (SetExecutor). Never call a nil
+		// executor: retry shortly for one-shots; cron tasks wait for next tick.
+		if exec == nil {
+			if task.Kind == "once" {
+				log.Warn().Str("id", id).Msg("scheduler: executor not ready, retrying shortly")
+				time.AfterFunc(2*time.Second, s.makeRunner(id, command, skill))
+			} else {
+				log.Warn().Str("id", id).Msg("scheduler: executor not ready, skipping this tick")
+			}
 			return
 		}
 
@@ -378,7 +392,7 @@ func (s *Scheduler) makeRunner(id, command, skill string) func() {
 		ctx, cancel := context.WithTimeout(context.Background(), s.opts.taskTimeout())
 		defer cancel()
 
-		output, err := s.executor(ctx, id, command, skill)
+		output, err := exec(ctx, id, command, skill)
 
 		elapsed := time.Since(start)
 		state := TaskState{
