@@ -239,20 +239,28 @@ func (m *Manager) Handle(a Action, opts Options) Result {
 	case KindDelAsk:
 		if !opts.AllowDelete {
 			opts.Notice = "🔒 Delete is disabled in plan mode."
-			return Result{Screen: m.File(a.ID, 0, opts)}
+			return Result{Screen: m.Dir(a.ID, 0, opts)}
 		}
 		return Result{Screen: m.DeleteConfirm(a.ID)}
 	case KindDelete:
 		if !opts.AllowDelete {
 			opts.Notice = "🔒 Delete is disabled in plan mode."
-			return Result{Screen: m.File(a.ID, 0, opts)}
+			return Result{Screen: m.Dir(a.ID, 0, opts)}
+		}
+		wasDir := false
+		if abs, rerr := m.Resolve(a.ID); rerr == nil {
+			if st, serr := os.Lstat(abs); serr == nil && st.IsDir() {
+				wasDir = true
+			}
 		}
 		parent, rel, seq, err := m.deleteFile(a.ID)
 		if err != nil {
 			return errResult(err)
 		}
 		opts.Notice = "🗑 Deleted " + code(rel)
-		if seq == 0 {
+		if wasDir {
+			opts.Notice = "🗑 Deleted folder " + code(rel) + " (cannot be restored)"
+		} else if seq == 0 {
 			opts.Notice += " (too large to restore)"
 		}
 		return Result{Screen: withUndo(m.Dir(parent, 0, opts), seq)}
@@ -413,6 +421,9 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 				{Text: "🚚 Move to…", CallbackData: cbSimple(KindMove, self)},
 			})
 		}
+	}
+	if opts.AllowDelete && abs != root {
+		rows = append(rows, []Button{{Text: "🗑 Delete folder", CallbackData: cbSimple(KindDelAsk, self)}})
 	}
 	var nav2 []Button
 	if abs != root {
@@ -596,7 +607,26 @@ func (m *Manager) DeleteConfirm(id int) Screen {
 		return ErrorScreen(ErrNotFound)
 	}
 	if st.IsDir() {
-		return ErrorScreen(errors.New("only files can be deleted from here — ask the agent to remove a directory"))
+		self := m.touch(abs)
+		files, dirs, size, capped := dirStats(abs)
+		count := func(n int, one, many string) string {
+			s := fmt.Sprintf("%d", n)
+			if capped {
+				s += "+"
+			}
+			if n == 1 && !capped {
+				return s + " " + one
+			}
+			return s + " " + many
+		}
+		return Screen{
+			Text: fmt.Sprintf("🗑 Delete folder %s and everything in it?\n\n%s, %s, %s.\n\n⚠️ This cannot be undone.",
+				code(m.Rel(abs)), count(files, "file", "files"), count(dirs, "subfolder", "subfolders"), HumanSize(size)),
+			Rows: [][]Button{{
+				{Text: "✅ Delete folder", CallbackData: cbSimple(KindDelete, self)},
+				{Text: "❌ Cancel", CallbackData: cbDir(self, 0)},
+			}},
+		}
 	}
 	self := m.touch(abs)
 	return Screen{
@@ -608,7 +638,7 @@ func (m *Manager) DeleteConfirm(id int) Screen {
 	}
 }
 
-// Delete removes the file behind id. It refuses the root and directories.
+// Delete removes the file or folder behind id. It refuses the workspace root.
 // It returns the (re-registered) id of the parent directory and the deleted
 // path relative to the root.
 func (m *Manager) Delete(id int) (parentID int, rel string, err error) {
@@ -630,15 +660,51 @@ func (m *Manager) deleteFile(id int) (parentID int, rel string, seq int, err err
 	if err != nil {
 		return 0, "", 0, ErrNotFound
 	}
-	if st.IsDir() {
-		return 0, "", 0, errors.New("only files can be deleted from here — ask the agent to remove a directory")
-	}
 	rel = m.Rel(abs)
+	if st.IsDir() {
+		// Folders are not restorable (seq = 0). RemoveAll does not follow
+		// symlinks, and Resolve already jailed abs inside the workspace.
+		if err := os.RemoveAll(abs); err != nil {
+			return 0, "", 0, fmt.Errorf("delete failed: %w", err)
+		}
+		return m.touch(filepath.Dir(abs)), rel, 0, nil
+	}
 	op, err := deleteTracked(abs)
 	if err != nil {
 		return 0, "", 0, fmt.Errorf("delete failed: %w", err)
 	}
 	return m.touch(filepath.Dir(abs)), rel, m.pushUndo([]undoOp{op}), nil
+}
+
+// maxStatEntries bounds the walk behind the folder-delete confirmation.
+const maxStatEntries = 20000
+
+// dirStats counts files, subfolders and bytes under abs without following
+// symlinks. capped reports that the walk stopped at maxStatEntries.
+func dirStats(abs string) (files, dirs int, size int64, capped bool) {
+	n := 0
+	_ = filepath.WalkDir(abs, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if p == abs {
+			return nil
+		}
+		if n++; n > maxStatEntries {
+			capped = true
+			return filepath.SkipAll
+		}
+		if d.IsDir() {
+			dirs++
+			return nil
+		}
+		files++
+		if info, ierr := d.Info(); ierr == nil && info.Mode().IsRegular() {
+			size += info.Size()
+		}
+		return nil
+	})
+	return
 }
 
 // -------------------------------------------------------------------- misc

@@ -475,10 +475,35 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 			} else {
 				text += truncateUI(content, 4000)
 			}
+			rows := [][]channel.Button{{{Text: "◀ Back", CallbackData: "ui:memory"}}}
+			if del := "ui:memdel:" + name; len(del) <= maxCallbackBytes {
+				rows = append(rows, []channel.Button{{Text: "🗑 Delete", CallbackData: del}})
+			}
+			rows = append(rows, []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}})
+			e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: text, Rows: rows})
+		}
+	case "memdel": // confirm deleting a memory file
+		if len(parts) >= 3 {
+			name := strings.Join(parts[2:], ":")
+			e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
+				Text: "⚠️ Delete memory file «" + name + "»?\n\nThe agent will forget what it holds. This cannot be undone.",
+				Rows: [][]channel.Button{{
+					{Text: "🗑 Yes, delete", CallbackData: "ui:memrm:" + name},
+					{Text: "↩ Cancel", CallbackData: "ui:mem:" + name},
+				}},
+			})
+		}
+	case "memrm":
+		if len(parts) >= 3 {
+			name := strings.Join(parts[2:], ":")
+			text := "🗑 Deleted memory file «" + name + "»."
+			if err := e.store.DeleteMemory(name); err != nil {
+				text = "⚠️ Could not delete «" + name + "»: " + err.Error()
+			}
 			e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 				Text: text,
 				Rows: [][]channel.Button{
-					{{Text: "◀ Back", CallbackData: "ui:memory"}},
+					{{Text: "◀ Memory", CallbackData: "ui:memory"}},
 					{{Text: "⬅ Settings", CallbackData: "ui:settings"}},
 				},
 			})

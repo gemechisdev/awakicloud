@@ -694,24 +694,99 @@ func TestDeleteDisabledInPlanMode(t *testing.T) {
 	}
 }
 
-func TestDeleteRefusesDirsAndRoot(t *testing.T) {
+func TestDeleteFolderAndRefuseRoot(t *testing.T) {
 	m, root := newTree(t)
 	opts := Options{AllowDelete: true}
-	src := act(t, findBtn(t, m.Dir(0, 0, opts), "📁 src").CallbackData)
-	for _, kind := range []string{KindDelAsk, KindDelete} {
-		res := m.Handle(Action{Kind: kind, ID: src.ID}, opts)
-		if !strings.Contains(res.Screen.Text, "only files") {
-			t.Fatalf("%s on dir: %s", kind, res.Screen.Text)
+	dir := m.Dir(0, 0, opts)
+	src := act(t, findBtn(t, dir, "📁 src").CallbackData)
+
+	// the root listing has no folder-delete button, a subfolder does
+	for _, b := range allButtons(dir) {
+		if strings.Contains(b.Text, "Delete folder") {
+			t.Fatalf("root must not offer folder delete: %+v", b)
 		}
 	}
+	sub := m.Handle(src, opts).Screen
+	ask := act(t, findBtn(t, sub, "🗑 Delete folder").CallbackData)
+	if ask.Kind != KindDelAsk {
+		t.Fatalf("button must open the confirmation, got %q", ask.Kind)
+	}
+
+	conf := m.Handle(ask, opts).Screen
+	if !strings.Contains(conf.Text, "Delete folder `src`") || !strings.Contains(conf.Text, "cannot be undone") || !strings.Contains(conf.Text, "2 files, 1 subfolder,") {
+		t.Fatalf("confirm text:\n%s", conf.Text)
+	}
 	if _, err := os.Stat(filepath.Join(root, "src", "a.go")); err != nil {
-		t.Fatal("directory contents must be untouched")
+		t.Fatal("folder must survive the confirm screen")
+	}
+	cancel := act(t, findBtn(t, conf, "Cancel").CallbackData)
+	if cancel.Kind != KindDir || cancel.ID != src.ID {
+		t.Fatalf("Cancel = %+v", cancel)
+	}
+
+	res := m.Handle(act(t, findBtn(t, conf, "✅ Delete folder").CallbackData), opts)
+	if _, err := os.Stat(filepath.Join(root, "src")); !os.IsNotExist(err) {
+		t.Fatal("folder should be gone")
+	}
+	if !strings.Contains(res.Screen.Text, "Deleted folder `src`") {
+		t.Fatalf("post-delete screen:\n%s", res.Screen.Text)
+	}
+	for _, b := range allButtons(res.Screen) {
+		if strings.Contains(b.Text, "Undo") {
+			t.Fatal("folders cannot be undone")
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "main.go")); err != nil {
+		t.Fatal("siblings must be untouched")
+	}
+
+	// root can never be deleted
+	for _, kind := range []string{KindDelAsk, KindDelete} {
+		r := m.Handle(Action{Kind: kind, ID: 0}, opts)
+		if !strings.Contains(r.Screen.Text, "root cannot be deleted") {
+			t.Fatalf("%s on root: %s", kind, r.Screen.Text)
+		}
 	}
 	if _, _, err := m.Delete(0); err == nil {
 		t.Fatal("root delete must fail")
 	}
 	if _, err := os.Stat(root); err != nil {
 		t.Fatal("root must exist")
+	}
+}
+
+func TestDeleteFolderDoesNotFollowSymlinks(t *testing.T) {
+	m, root := newTree(t)
+	outside := t.TempDir()
+	os.WriteFile(filepath.Join(outside, "keep.txt"), []byte("x"), 0o644)
+	if err := os.Symlink(outside, filepath.Join(root, "src", "link")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	id := m.touch(filepath.Join(root, "src"))
+	if _, _, err := m.Delete(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(outside, "keep.txt")); err != nil {
+		t.Fatal("deleting a folder must not touch what a symlink inside points to")
+	}
+}
+
+func TestDeleteFolderDisabledInPlanMode(t *testing.T) {
+	m, root := newTree(t)
+	plan := Options{AllowDelete: false}
+	for _, b := range allButtons(m.Open("src", plan).Screen) {
+		if strings.Contains(b.Text, "Delete") {
+			t.Fatalf("plan mode must hide folder delete: %+v", b)
+		}
+	}
+	id := m.touch(filepath.Join(root, "src"))
+	for _, kind := range []string{KindDelAsk, KindDelete} {
+		if r := m.Handle(Action{Kind: kind, ID: id}, plan); !strings.Contains(r.Screen.Text, "disabled in plan mode") {
+			t.Fatalf("%s: %s", kind, r.Screen.Text)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(root, "src", "a.go")); err != nil {
+		t.Fatal("plan mode must not delete")
 	}
 }
 

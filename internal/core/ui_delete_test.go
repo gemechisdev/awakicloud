@@ -119,3 +119,29 @@ func TestDeleteProjectWithChats(t *testing.T) {
 		t.Error("project still listed")
 	}
 }
+
+func TestDeleteMemoryFileFromUI(t *testing.T) {
+	h := newHarness(t)
+	if err := h.st.WriteMemory("notes.md", "remember this"); err != nil {
+		t.Fatal(err)
+	}
+	h.tap("ui:mem:notes.md")
+	if !hasCallback(h.ch.last(), "ui:memdel:notes.md") {
+		t.Fatalf("memory view has no delete button: %+v", buttons(h.ch.last()))
+	}
+	h.tap("ui:memdel:notes.md")
+	km := h.ch.last()
+	if !hasCallback(km, "ui:memrm:notes.md") || !hasCallback(km, "ui:mem:notes.md") {
+		t.Fatalf("confirm buttons: %+v", buttons(km))
+	}
+	if _, err := h.st.ReadMemory("notes.md"); err != nil {
+		t.Fatalf("deleted before confirmation: %v", err)
+	}
+	h.tap("ui:memrm:notes.md")
+	if _, err := h.st.ReadMemory("notes.md"); err == nil {
+		t.Fatal("memory file still exists")
+	}
+	if !strings.Contains(h.ch.last().Text, "Deleted memory file") {
+		t.Fatalf("result: %q", h.ch.last().Text)
+	}
+}
