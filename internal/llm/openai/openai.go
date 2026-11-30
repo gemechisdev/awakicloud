@@ -141,6 +141,12 @@ func messagesToOpenAI(supportsVision, reasoning bool, system string, msgs []type
 				}
 			}
 
+			// Skip empty assistant turns — many OpenAI-compatible proxies
+			// reject messages with neither content nor tool_calls.
+			if text == "" && len(toolCalls) == 0 {
+				continue
+			}
+
 			asst := openai.ChatCompletionAssistantMessageParam{}
 			if text != "" {
 				asst.Content.OfString = openai.String(text)

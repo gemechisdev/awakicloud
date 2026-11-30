@@ -186,14 +186,19 @@ func (a *Agent) Run(ctx context.Context, input RunInput, sink transport.Sink) er
 
 		parsed := parseResponseBlocks(resp.Content)
 
-		assistantTurn := types.Turn{
-			Role:      string(types.RoleAssistant),
-			Content:   parsed.assistantBlocks,
-			Timestamp: time.Now(),
+		// Only persist/emit non-empty assistant turns. Empty content causes
+		// Anthropic (and some OpenAI-compatible gateways) to 400 on the next
+		// request with "messages.N.content: Field required".
+		if len(parsed.assistantBlocks) > 0 {
+			assistantTurn := types.Turn{
+				Role:      string(types.RoleAssistant),
+				Content:   parsed.assistantBlocks,
+				Timestamp: time.Now(),
+			}
+			a.emit(transport.MessageEvent{Turn: assistantTurn})
+			msgs = append(msgs, assistantTurn)
+			contMsgCount = len(buildLLMMessages(msgs))
 		}
-		a.emit(transport.MessageEvent{Turn: assistantTurn})
-		msgs = append(msgs, assistantTurn)
-		contMsgCount = len(buildLLMMessages(msgs))
 
 		if parsed.textContent != "" {
 			finalText = parsed.textContent
@@ -216,6 +221,15 @@ func (a *Agent) Run(ctx context.Context, input RunInput, sink transport.Sink) er
 		// --- tool-call loop (single emission point for tool events) ---
 		toolResults, summaries := a.executeToolCallLoop(ctx, parsed.toolCalls, &toolCallCounter)
 		result.ToolCalls = summaries
+
+		if len(toolResults) == 0 {
+			// No tool results to feed back — stop rather than send an empty user turn.
+			a.runAfterHooks(ctx, iterCtx, result)
+			if result.Usage != nil {
+				total.Add(*result.Usage)
+			}
+			break
+		}
 
 		toolTurn := types.Turn{
 			Role:      string(types.RoleUser),

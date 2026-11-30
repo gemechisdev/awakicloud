@@ -14,10 +14,15 @@ type parsedResponse struct {
 }
 
 // buildLLMMessages projects the agent's working set of turns into the message
-// form the LLM client expects.
+// form the LLM client expects. Empty-content turns are dropped so providers
+// that require non-empty message content (Anthropic, many OpenAI proxies)
+// do not reject the request.
 func buildLLMMessages(turns []types.Turn) []types.Message {
 	msgs := make([]types.Message, 0, len(turns))
 	for _, t := range turns {
+		if len(t.Content) == 0 {
+			continue
+		}
 		role := types.RoleUser
 		if t.Role == string(types.RoleAssistant) {
 			role = types.RoleAssistant

@@ -45,11 +45,17 @@ func (a *Adapter) Call(
 	params := anthropic.MessageNewParams{
 		Model:     anthropic.Model(model),
 		MaxTokens: int64(maxTokens),
-		System:    []anthropic.TextBlockParam{{Text: systemPrompt}},
 		Messages:  anthMsgs,
+	}
+	if systemPrompt != "" {
+		params.System = []anthropic.TextBlockParam{{Text: systemPrompt}}
 	}
 	if len(anthTools) > 0 {
 		params.Tools = anthTools
+	}
+	// Guard: Anthropic rejects empty message lists.
+	if len(params.Messages) == 0 {
+		return nil, fmt.Errorf("anthropic call (%s): no messages to send after filtering empty content", model)
 	}
 
 	start := time.Now()
@@ -68,8 +74,15 @@ func messagesToAnthropic(msgs []types.Message) []anthropic.MessageParam {
 		for _, b := range m.Content {
 			switch b.Type {
 			case "text":
+				// Skip empty text blocks — Anthropic rejects empty content.
+				if b.Text == "" {
+					continue
+				}
 				blocks = append(blocks, anthropic.NewTextBlock(b.Text))
 			case "image":
+				if b.ImageData == "" {
+					continue
+				}
 				blocks = append(blocks, anthropic.NewImageBlockBase64(b.MimeType, b.ImageData))
 			case "tool_use":
 				// Prefer a decoded object so the API sees a JSON object, not a string.
@@ -84,22 +97,48 @@ func messagesToAnthropic(msgs []types.Message) []anthropic.MessageParam {
 				}
 				blocks = append(blocks, anthropic.NewToolUseBlock(b.ToolUseID, input, b.ToolName))
 			case "tool_result":
+				// Anthropic requires non-empty tool_result content.
+				outText := b.ToolOutput
+				if outText == "" {
+					if b.ToolIsErr {
+						outText = "(tool error with empty output)"
+					} else {
+						outText = "(empty tool result)"
+					}
+				}
 				blocks = append(blocks, anthropic.ContentBlockParamUnion{
 					OfToolResult: &anthropic.ToolResultBlockParam{
 						ToolUseID: b.ToolUseID,
 						IsError:   anthropic.Bool(b.ToolIsErr),
 						Content: []anthropic.ToolResultBlockParamContentUnion{
-							{OfText: &anthropic.TextBlockParam{Text: b.ToolOutput}},
+							{OfText: &anthropic.TextBlockParam{Text: outText}},
 						},
 					},
 				})
 			}
 		}
 
+		// Anthropic requires every message to have non-empty content.
+		// Drop empty turns instead of sending invalid payloads (400:
+		// body.messages.N.content: Field required).
+		if len(blocks) == 0 {
+			continue
+		}
+
 		role := anthropic.MessageParamRoleUser
 		if m.Role == types.RoleAssistant {
 			role = anthropic.MessageParamRoleAssistant
 		}
+
+		// Merge consecutive same-role messages (Anthropic requires strict
+		// user/assistant alternation). Prefer appending content blocks.
+		if len(out) > 0 && out[len(out)-1].Role == role {
+			prev := out[len(out)-1]
+			prev.Content = append(prev.Content, blocks...)
+			out[len(out)-1] = prev
+			continue
+		}
+
 		out = append(out, anthropic.MessageParam{Role: role, Content: blocks})
 	}
 	return out
