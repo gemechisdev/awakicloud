@@ -92,6 +92,9 @@ type genPart struct {
 	FunctionCall     *genFunctionCall `json:"functionCall,omitempty"`
 	FunctionResponse *genFunctionResp `json:"functionResponse,omitempty"`
 	InlineData       *genInlineData   `json:"inlineData,omitempty"`
+	// ThoughtSignature is required by Gemini 3+ when replaying functionCall
+	// parts. See https://ai.google.dev/gemini-api/docs/thought-signatures
+	ThoughtSignature string `json:"thoughtSignature,omitempty"`
 }
 
 type genFunctionCall struct {
@@ -191,10 +194,15 @@ func buildRequest(system string, messages []types.Message, tools []types.ToolDef
 				if len(args) == 0 {
 					args = json.RawMessage(`{}`)
 				}
-				parts = append(parts, genPart{FunctionCall: &genFunctionCall{
-					Name: b.ToolName,
-					Args: args,
-				}})
+				parts = append(parts, genPart{
+					FunctionCall: &genFunctionCall{
+						Name: b.ToolName,
+						Args: args,
+					},
+					// Echo thoughtSignature exactly as received; Gemini 3+
+					// validates it on the current turn's functionCall parts.
+					ThoughtSignature: b.ThoughtSignature,
+				})
 				role = "model"
 			case "tool_result":
 				// Gemini wants functionResponse under user role
@@ -267,7 +275,12 @@ func parseResponse(body []byte) (*types.Response, error) {
 			if len(args) == 0 {
 				args = json.RawMessage(`{}`)
 			}
-			out.Content = append(out.Content, types.ToolUseBlock(id, p.FunctionCall.Name, args))
+			// Preserve thoughtSignature so the next request can echo it.
+			if p.ThoughtSignature != "" {
+				out.Content = append(out.Content, types.ToolUseBlockWithSignature(id, p.FunctionCall.Name, args, p.ThoughtSignature))
+			} else {
+				out.Content = append(out.Content, types.ToolUseBlock(id, p.FunctionCall.Name, args))
+			}
 		}
 	}
 

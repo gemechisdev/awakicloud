@@ -120,7 +120,10 @@ func messagesToInteractionInput(msgs []types.Message) any {
 				if len(args) == 0 {
 					args = json.RawMessage(`{}`)
 				}
-				parts = append(parts, genPart{FunctionCall: &genFunctionCall{Name: b.ToolName, Args: args}})
+				parts = append(parts, genPart{
+					FunctionCall:     &genFunctionCall{Name: b.ToolName, Args: args},
+					ThoughtSignature: b.ThoughtSignature,
+				})
 				role = "model"
 			case "tool_result":
 				role = "user"

@@ -332,7 +332,7 @@ func (a *Agent) executeToolCallLoop(ctx context.Context, toolCalls []types.Conte
 				})
 
 				mu.Lock()
-				parResults[idx] = types.ToolResultBlock(tcall.ToolUseID, toolResult.Output, toolResult.IsErr)
+				parResults[idx] = types.ToolResultBlockNamed(tcall.ToolUseID, tcall.ToolName, toolResult.Output, toolResult.IsErr)
 				parSummaries[idx] = hook.ToolCallSummary{Name: tcall.ToolName, Duration: elapsed, IsErr: toolResult.IsErr}
 				mu.Unlock()
 			}(i, tc)
@@ -375,7 +375,7 @@ func (a *Agent) executeToolCallLoop(ctx context.Context, toolCalls []types.Conte
 		if a.runPermMode == permission.ModePlan && permission.IsPlanDenied(tc.ToolName) {
 			msg := "tool unavailable in plan mode: " + tc.ToolName
 			a.emit(transport.ToolEndEvent{Name: tc.ToolName, Result: msg})
-			results = append(results, types.ToolResultBlock(tc.ToolUseID, msg, true))
+			results = append(results, types.ToolResultBlockNamed(tc.ToolUseID, tc.ToolName, msg, true))
 			summaries = append(summaries, hook.ToolCallSummary{Name: tc.ToolName, IsErr: true})
 			continue
 		}
@@ -384,7 +384,7 @@ func (a *Agent) executeToolCallLoop(ctx context.Context, toolCalls []types.Conte
 			a.emit(transport.LoopWarningEvent{
 				Name: tc.ToolName, Reason: err.Error(),
 			})
-			results = append(results, types.ToolResultBlock(tc.ToolUseID, err.Error(), true))
+			results = append(results, types.ToolResultBlockNamed(tc.ToolUseID, tc.ToolName, err.Error(), true))
 			summaries = append(summaries, hook.ToolCallSummary{Name: tc.ToolName, IsErr: true})
 			continue
 		}
@@ -395,7 +395,7 @@ func (a *Agent) executeToolCallLoop(ctx context.Context, toolCalls []types.Conte
 			if err != nil {
 				out := err.Error()
 				a.emit(transport.ToolEndEvent{Name: tc.ToolName, Result: out})
-				results = append(results, types.ToolResultBlock(tc.ToolUseID, out, true))
+				results = append(results, types.ToolResultBlockNamed(tc.ToolUseID, tc.ToolName, out, true))
 				summaries = append(summaries, hook.ToolCallSummary{Name: tc.ToolName, IsErr: true})
 				continue
 			}
@@ -405,7 +405,7 @@ func (a *Agent) executeToolCallLoop(ctx context.Context, toolCalls []types.Conte
 					out += ": " + reason
 				}
 				a.emit(transport.ToolEndEvent{Name: tc.ToolName, Result: out})
-				results = append(results, types.ToolResultBlock(tc.ToolUseID, out, true))
+				results = append(results, types.ToolResultBlockNamed(tc.ToolUseID, tc.ToolName, out, true))
 				summaries = append(summaries, hook.ToolCallSummary{Name: tc.ToolName, IsErr: true})
 				continue
 			}
@@ -419,7 +419,7 @@ func (a *Agent) executeToolCallLoop(ctx context.Context, toolCalls []types.Conte
 				output = err.Error()
 			}
 			a.emit(transport.ToolEndEvent{Name: tc.ToolName, Result: output})
-			results = append(results, types.ToolResultBlock(tc.ToolUseID, output, isErr))
+			results = append(results, types.ToolResultBlockNamed(tc.ToolUseID, tc.ToolName, output, isErr))
 			summaries = append(summaries, hook.ToolCallSummary{Name: tc.ToolName, Duration: 0, IsErr: isErr})
 			continue
 		}
@@ -435,7 +435,7 @@ func (a *Agent) executeToolCallLoop(ctx context.Context, toolCalls []types.Conte
 			Name: tc.ToolName, Result: toolResult.Output, DurationMs: elapsed.Milliseconds(),
 		})
 
-		results = append(results, types.ToolResultBlock(tc.ToolUseID, toolResult.Output, toolResult.IsErr))
+		results = append(results, types.ToolResultBlockNamed(tc.ToolUseID, tc.ToolName, toolResult.Output, toolResult.IsErr))
 		summaries = append(summaries, hook.ToolCallSummary{Name: tc.ToolName, Duration: elapsed, IsErr: toolResult.IsErr})
 	}
 
