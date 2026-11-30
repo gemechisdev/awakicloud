@@ -453,6 +453,99 @@ func (e *Engine) runAgent(ctx context.Context, msg channel.Message) {
 	e.syncActiveProjectIfDirty(context.WithoutCancel(ctx))
 }
 
+
+// runAgentContinue resumes the active chat from persisted history using the
+// currently selected model/provider. Intended for the Continue button shown
+// after errors (rate limits) or completed replies when the owner switches
+// models mid-task. Protocol-agnostic: the agent injects a normal user turn.
+func (e *Engine) runAgentContinue(ctx context.Context, msg channel.Message) {
+	reply := msg.Reply
+	if reply == nil {
+		return
+	}
+
+	e.mu.Lock()
+	busy := e.active != nil
+	e.mu.Unlock()
+	if busy {
+		_ = reply.SendText(ctx, "Agent is still running. Wait for it to finish or /stop first.")
+		return
+	}
+
+	// Pick up any model/provider change the owner made after the last error.
+	if err := e.reloadLLM(); err != nil {
+		_ = reply.SendText(ctx, "Could not load active model: "+err.Error()+"\n\nSelect a model with /models, then try Continue again.")
+		return
+	}
+	if e.providers != nil {
+		if _, _, err := e.providers.ActivePair(); err != nil {
+			_ = reply.SendText(ctx, "No LLM configured. Add a provider/model first, then Continue.")
+			return
+		}
+	}
+
+	agentCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	run := &activeRun{
+		cancel:     cancel,
+		replyInbox: make(chan string),
+		done:       make(chan struct{}),
+	}
+	releaseActive := e.setActive(run)
+	defer func() {
+		close(run.done)
+		releaseActive()
+		e.drainSteerAfterRun(context.WithoutCancel(ctx))
+	}()
+
+	bus, recv := transport.NewBus(64)
+
+	ch, err := e.chats.Resolve()
+	if err != nil {
+		bus.Close()
+		_ = reply.SendText(ctx, "Error: "+err.Error())
+		return
+	}
+	if len(ch.Messages()) == 0 {
+		bus.Close()
+		_ = reply.SendText(ctx, "Nothing to continue — this chat has no history yet.")
+		return
+	}
+	e.bindWorkspaceForChat(ctx, ch.ID, ch.Mode, ch.ProjectSlug)
+	agentCtx = transport.WithReplier(agentCtx, reply)
+
+	permMode := permission.ModeAuto
+	if e.permStore != nil {
+		permMode = e.permStore.Get(ch.ID)
+	}
+
+	input := agent.RunInput{
+		Messages:       ch.Messages(),
+		UserBlocks:     nil, // Continue injects a neutral resume prompt
+		Continue:       true,
+		PermissionMode: permMode.String(),
+	}
+	sink := newAgentSink(agentCtx, ch, bus)
+
+	_ = reply.SendText(ctx, "▶️ Continuing with current model…")
+
+	go func() {
+		defer bus.Close()
+		if err := e.agent.Run(agentCtx, input, sink); err != nil {
+			log.Error().Err(err).Msg("engine: continue run failed")
+		}
+	}()
+
+	finalText := reply.ConsumeEvents(agentCtx, recv, run.replyInbox)
+	if finalText != "" {
+		_ = reply.SendText(ctx, finalText)
+	}
+
+	e.chats.SummarizeIfNeeded(context.WithoutCancel(ctx), ch)
+	e.syncActiveProjectIfDirty(context.WithoutCancel(ctx))
+}
+
 func (e *Engine) stopAgent(ctx context.Context, cmd *channel.Command) {
 	e.mu.Lock()
 	run := e.active

@@ -34,6 +34,11 @@ type RunInput struct {
 	PermissionMode string
 	// ExtraSystem is appended to the system prompt for this run only (e.g. scheduled tasks).
 	ExtraSystem string
+	// Continue resumes from Messages without requiring a new user task.
+	// When true and UserBlocks is empty, a protocol-neutral continue prompt is
+	// injected so every provider (OpenAI / Anthropic / Gemini) sees a normal
+	// user turn and can pick up incomplete work from history.
+	Continue bool
 }
 
 // Run executes the agent loop synchronously, emitting typed events to the sink.
@@ -90,11 +95,23 @@ func (a *Agent) Run(ctx context.Context, input RunInput, sink transport.Sink) er
 		}
 	}()
 
+	userBlocks := input.UserBlocks
+	if input.Continue && len(userBlocks) == 0 {
+		// Neutral continue cue — works for all wire protocols because it is
+		// just another user text turn on top of the existing history.
+		userBlocks = []types.ContentBlock{
+			types.TextBlock("Continue from where you left off. Resume any incomplete work; do not repeat steps that already succeeded."),
+		}
+	}
+	if len(userBlocks) == 0 {
+		return fmt.Errorf("agent.Run: empty user message (nothing to continue)")
+	}
+
 	// The new user message is persisted like any other turn — the orchestrator
 	// writes it when it sees this event.
 	userTurn := types.Turn{
 		Role:      string(types.RoleUser),
-		Content:   input.UserBlocks,
+		Content:   userBlocks,
 		Timestamp: time.Now(),
 	}
 	a.emit(transport.MessageEvent{Turn: userTurn})

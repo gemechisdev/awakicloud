@@ -18,6 +18,10 @@ func (e *Engine) handleUICallback(ctx context.Context, msg channel.Message) bool
 	if text == "" {
 		return false
 	}
+	if text == "run:continue" {
+		e.runAgentContinue(ctx, msg)
+		return true
+	}
 	if strings.HasPrefix(text, "steer:") {
 		return e.handleSteerCallback(ctx, msg, text)
 	}

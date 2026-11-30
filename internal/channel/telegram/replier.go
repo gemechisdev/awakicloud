@@ -161,3 +161,40 @@ func (r *replier) nextDraftID() int {
 	r.nextDraft++
 	return r.nextDraft
 }
+
+// continueCallback is the inline-keyboard payload handled by core.handleUICallback.
+const continueCallback = "run:continue"
+
+// sendWithContinue sends text plus a Continue button so the owner can resume
+// the chat (e.g. after an error or model switch for rate limits).
+func (r *replier) sendWithContinue(ctx context.Context, text string) error {
+	text = strings.TrimSpace(text)
+	if text == "" {
+		return r.sendContinueHint(ctx)
+	}
+	keyboard := [][]models.InlineKeyboardButton{{
+		{Text: "▶️ Continue", CallbackData: continueCallback},
+	}}
+	// Prefer plain send with keyboard so the button is always attached.
+	_, err := r.ch.client.SendMessageWithKeyboard(ctx, r.chatID, text, "", keyboard)
+	if err != nil {
+		log.Warn().Err(err).Msg("telegram: sendWithContinue failed, falling back to text")
+		return r.SendText(ctx, text)
+	}
+	if r.replyToID != 0 && r.firstReply {
+		r.firstReply = false
+	}
+	return nil
+}
+
+// sendContinueHint posts a compact Continue control under a finished reply.
+func (r *replier) sendContinueHint(ctx context.Context) error {
+	keyboard := [][]models.InlineKeyboardButton{{
+		{Text: "▶️ Continue", CallbackData: continueCallback},
+	}}
+	_, err := r.ch.client.SendMessageWithKeyboard(ctx, r.chatID, "Continue from here?", "", keyboard)
+	if err != nil {
+		log.Warn().Err(err).Msg("telegram: sendContinueHint failed")
+	}
+	return err
+}

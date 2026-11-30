@@ -261,7 +261,9 @@ func (r *replier) ConsumeEvents(ctx context.Context, events <-chan transport.Eve
 				if statusID != 0 {
 					r.deleteStatus(ctx, statusID)
 				}
-				_ = r.SendText(ctx, "Error: "+e.Error)
+				// Show error with Continue so the owner can resume after
+				// switching models (rate limit) or fixing config.
+				_ = r.sendWithContinue(ctx, "Error: "+e.Error)
 				return ""
 
 			case transport.DoneEvent:
@@ -276,6 +278,8 @@ func (r *replier) ConsumeEvents(ctx context.Context, events <-chan transport.Eve
 				} else {
 					r.deleteStatus(context.Background(), statusID)
 				}
+				// Offer Continue under the finished reply (new model / more work).
+				_ = r.sendContinueHint(context.Background())
 				return ""
 			}
 
