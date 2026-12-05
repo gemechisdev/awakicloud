@@ -27,10 +27,7 @@ type Adapter struct {
 
 func NewAdapter(baseURL, apiKey string, supportsVision bool) *Adapter {
 	httpClient := &http.Client{Timeout: 5 * time.Minute}
-	base := strings.TrimRight(baseURL, "/")
-	if base == "" {
-		base = "https://api.openai.com/v1"
-	}
+	base := normalizeOpenAIBaseURL(baseURL)
 	c := openai.NewClient(
 		oaioption.WithBaseURL(base),
 		oaioption.WithAPIKey(apiKey),
@@ -45,6 +42,36 @@ func NewAdapter(baseURL, apiKey string, supportsVision bool) *Adapter {
 	}
 }
 
+// normalizeOpenAIBaseURL ensures the base ends with /v1 (OpenAI-compatible
+// convention). Accepts host-only, .../v1, or a full .../chat/completions URL.
+func normalizeOpenAIBaseURL(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return "https://api.openai.com/v1"
+	}
+	// If caller pasted the full completions URL, strip the leaf path.
+	for _, suffix := range []string{"/chat/completions", "/completions", "/responses"} {
+		if strings.HasSuffix(base, suffix) {
+			base = strings.TrimSuffix(base, suffix)
+			base = strings.TrimRight(base, "/")
+			break
+		}
+	}
+	// Many gateways expect the /v1 prefix; official SDK also uses it.
+	if !strings.HasSuffix(base, "/v1") && !strings.Contains(base, "/v1/") {
+		base = base + "/v1"
+	}
+	return base
+}
+
+func (a *Adapter) preferRawHTTP() bool {
+	// Official OpenAI + Azure-style hosts work with the SDK. Everything else
+	// (custom relays, one-api, local proxies) is more reliable with plain JSON.
+	u := strings.ToLower(a.baseURL)
+	return !strings.Contains(u, "api.openai.com") &&
+		!strings.Contains(u, "openai.azure.com")
+}
+
 func (a *Adapter) Call(
 	ctx context.Context,
 	model string,
@@ -54,7 +81,54 @@ func (a *Adapter) Call(
 	maxTokens int,
 ) (*types.Response, error) {
 	reasoning := isReasoningModel(model)
+	start := time.Now()
+
+	// Custom / proxy endpoints: raw JSON first (matches classic curl body).
+	if a.preferRawHTTP() {
+		rawResp, rawErr := a.callRawChatCompletions(ctx, model, systemPrompt, messages, tools, maxTokens, reasoning)
+		if rawErr == nil {
+			return rawResp, nil
+		}
+		// Fall through to SDK only if raw failed for a non-validation reason.
+		if isMessagesRequiredError(rawErr) || isBadRequestError(rawErr) {
+			return nil, fmt.Errorf("openai call (%s, elapsed %s): %w", model, time.Since(start), rawErr)
+		}
+		// try SDK as last resort
+		sdkResp, sdkErr := a.callSDK(ctx, model, systemPrompt, messages, tools, maxTokens, reasoning)
+		if sdkErr == nil {
+			return sdkResp, nil
+		}
+		return nil, fmt.Errorf("openai call (%s, elapsed %s): raw: %v; sdk: %w", model, time.Since(start), rawErr, sdkErr)
+	}
+
+	// Official OpenAI path: SDK first, raw on 400.
+	sdkResp, err := a.callSDK(ctx, model, systemPrompt, messages, tools, maxTokens, reasoning)
+	if err == nil {
+		return sdkResp, nil
+	}
+	if isMessagesRequiredError(err) || isBadRequestError(err) {
+		rawResp, rawErr := a.callRawChatCompletions(ctx, model, systemPrompt, messages, tools, maxTokens, reasoning)
+		if rawErr == nil {
+			return rawResp, nil
+		}
+		return nil, fmt.Errorf("openai call (%s, elapsed %s): sdk: %w; raw fallback: %v", model, time.Since(start), err, rawErr)
+	}
+	return nil, fmt.Errorf("openai call (%s, elapsed %s): %w", model, time.Since(start), err)
+}
+
+func (a *Adapter) callSDK(
+	ctx context.Context,
+	model, systemPrompt string,
+	messages []types.Message,
+	tools []types.ToolDef,
+	maxTokens int,
+	reasoning bool,
+) (*types.Response, error) {
 	oaiMsgs := messagesToOpenAI(a.supportsVision, reasoning, systemPrompt, messages)
+	// SDK omits nil slices; force a non-nil empty slice so "messages" is present.
+	if oaiMsgs == nil {
+		oaiMsgs = []openai.ChatCompletionMessageParamUnion{}
+	}
 	oaiTools := toolDefsToOpenAI(tools)
 
 	params := openai.ChatCompletionNewParams{
@@ -70,23 +144,11 @@ func (a *Adapter) Call(
 		params.Tools = oaiTools
 	}
 
-	start := time.Now()
 	resp, err := a.client.Chat.Completions.New(ctx, params)
-	if err == nil {
-		return openaiToResponse(resp), nil
+	if err != nil {
+		return nil, err
 	}
-
-	// Fallback for strict / non-standard OpenAI-compatible gateways that reject
-	// the SDK request shape (e.g. "'messages' is required and must be a list").
-	if isMessagesRequiredError(err) || isBadRequestError(err) {
-		rawResp, rawErr := a.callRawChatCompletions(ctx, model, systemPrompt, messages, tools, maxTokens, reasoning)
-		if rawErr == nil {
-			return rawResp, nil
-		}
-		return nil, fmt.Errorf("openai call (%s, elapsed %s): sdk: %w; raw fallback: %v", model, time.Since(start), err, rawErr)
-	}
-
-	return nil, fmt.Errorf("openai call (%s, elapsed %s): %w", model, time.Since(start), err)
+	return openaiToResponse(resp), nil
 }
 
 func isMessagesRequiredError(err error) bool {
@@ -106,6 +168,16 @@ func isBadRequestError(err error) bool {
 	return strings.Contains(s, "400") || strings.Contains(s, "bad request") || strings.Contains(s, "invalid_request_error")
 }
 
+// chatCompletionRequest is the classic OpenAI chat/completions JSON body.
+// Field tags have no omitempty on Messages so it is always present as an array.
+type chatCompletionRequest struct {
+	Model               string           `json:"model"`
+	Messages            []map[string]any `json:"messages"`
+	MaxTokens           *int             `json:"max_tokens,omitempty"`
+	MaxCompletionTokens *int             `json:"max_completion_tokens,omitempty"`
+	Tools               []map[string]any `json:"tools,omitempty"`
+}
+
 // callRawChatCompletions builds a plain JSON body matching the classic
 // OpenAI chat/completions curl example. Always sends "messages" as a JSON array.
 func (a *Adapter) callRawChatCompletions(
@@ -119,22 +191,30 @@ func (a *Adapter) callRawChatCompletions(
 	msgs := messagesToRawMaps(a.supportsVision, reasoning, systemPrompt, messages)
 	// Guarantee a non-null list even if conversion produced nothing.
 	if msgs == nil {
-		msgs = []map[string]any{}
+		msgs = make([]map[string]any, 0)
+	}
+	if len(msgs) == 0 {
+		// Last-resort placeholder so gateways that reject empty/missing messages
+		// still receive a valid list. Prefer real turns from the caller.
+		msgs = []map[string]any{
+			{"role": "user", "content": "(empty)"},
+		}
 	}
 
-	body := map[string]any{
-		"model":    model,
-		"messages": msgs,
+	body := chatCompletionRequest{
+		Model:    model,
+		Messages: msgs,
 	}
 	if maxTokens > 0 {
+		mt := maxTokens
 		if reasoning {
-			body["max_completion_tokens"] = maxTokens
+			body.MaxCompletionTokens = &mt
 		} else {
-			body["max_tokens"] = maxTokens
+			body.MaxTokens = &mt
 		}
 	}
 	if len(tools) > 0 {
-		var rawTools []map[string]any
+		rawTools := make([]map[string]any, 0, len(tools))
 		for _, t := range tools {
 			params := normalizeFunctionParameters(t.Parameters, t.Required)
 			rawTools = append(rawTools, map[string]any{
@@ -146,12 +226,17 @@ func (a *Adapter) callRawChatCompletions(
 				},
 			})
 		}
-		body["tools"] = rawTools
+		body.Tools = rawTools
 	}
 
 	raw, err := json.Marshal(body)
 	if err != nil {
 		return nil, fmt.Errorf("marshal chat completions body: %w", err)
+	}
+
+	// Sanity: messages must appear as a JSON array in the wire body.
+	if !bytes.Contains(raw, []byte(`"messages":[`)) && !bytes.Contains(raw, []byte(`"messages": [`)) {
+		return nil, fmt.Errorf("raw chat completions: internal error: messages not serialized as list; body=%s", truncateStr(string(raw), 300))
 	}
 
 	url := a.baseURL + "/chat/completions"
@@ -160,22 +245,27 @@ func (a *Adapter) callRawChatCompletions(
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+a.apiKey)
+	req.Header.Set("Accept", "application/json")
+	if a.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+a.apiKey)
+	}
 
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("raw chat completions: %w", err)
+		return nil, fmt.Errorf("raw chat completions POST %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("raw chat completions: status %d: %s", resp.StatusCode, truncateStr(string(data), 500))
+		return nil, fmt.Errorf("raw chat completions POST %s: status %d: %s; sent_body=%s",
+			url, resp.StatusCode, truncateStr(string(data), 400), truncateStr(string(raw), 400))
 	}
 	return parseChatCompletionJSON(data)
 }
 
 func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []types.Message) []map[string]any {
 	out := make([]map[string]any, 0, len(msgs)+1)
+	hasUser := false
 
 	if system != "" {
 		role := "system"
@@ -189,15 +279,21 @@ func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []typ
 	}
 
 	for _, msg := range msgs {
-		switch msg.Role {
-		case types.RoleUser:
+		// Normalize role: some stores persist the string "user"/"assistant".
+		role := strings.ToLower(string(msg.Role))
+		switch role {
+		case "user":
 			var parts []map[string]any
 			var toolResults []map[string]any
 			hasImage := false
 			var textOnly strings.Builder
 
 			for _, b := range msg.Content {
-				switch b.Type {
+				typ := b.Type
+				if typ == "" {
+					typ = "text" // some payloads omit type on plain text
+				}
+				switch typ {
 				case "text":
 					parts = append(parts, map[string]any{
 						"type": "text",
@@ -233,26 +329,35 @@ func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []typ
 			}
 
 			if len(parts) > 0 {
+				hasUser = true
 				if hasImage {
 					out = append(out, map[string]any{
 						"role":    "user",
 						"content": parts,
 					})
 				} else {
+					content := textOnly.String()
+					if content == "" {
+						content = " "
+					}
 					out = append(out, map[string]any{
 						"role":    "user",
-						"content": textOnly.String(),
+						"content": content,
 					})
 				}
 			}
 			out = append(out, toolResults...)
 
-		case types.RoleAssistant:
+		case "assistant":
 			var text string
 			var toolCalls []map[string]any
 
 			for _, b := range msg.Content {
-				switch b.Type {
+				typ := b.Type
+				if typ == "" {
+					typ = "text"
+				}
+				switch typ {
 				case "text":
 					text += b.Text
 				case "tool_use":
@@ -277,7 +382,6 @@ func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []typ
 			if text != "" {
 				asst["content"] = text
 			} else {
-				// Some gateways require content to be present (even empty string).
 				asst["content"] = ""
 			}
 			if len(toolCalls) > 0 {
@@ -285,6 +389,16 @@ func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []typ
 			}
 			out = append(out, asst)
 		}
+	}
+
+	// darktrg (and similar relays) require at least one user message;
+	// system-only or empty lists are rejected with the misleading
+	// "'messages' is required and must be a list" error.
+	if !hasUser {
+		out = append(out, map[string]any{
+			"role":    "user",
+			"content": "Hello",
+		})
 	}
 
 	return out
