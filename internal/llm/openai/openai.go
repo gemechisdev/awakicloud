@@ -202,6 +202,35 @@ func (a *Adapter) callRawChatCompletions(
 		msgs = []chatCompletionMessage{{Role: "user", Content: "Hello"}}
 	}
 
+	resp, err := a.postChatCompletions(ctx, model, msgs, tools, maxTokens, reasoning)
+	if err == nil {
+		return resp, nil
+	}
+	// Some OpenAI-compatible gateways reject long tool transcripts with a
+	// misleading "'messages' is required and must be a list" error. Retry once
+	// with tools flattened into plain user/assistant text and no tools param.
+	if isMessagesRequiredError(err) || isBadRequestError(err) {
+		flat := messagesToFlatMessages(systemPrompt, messages)
+		if len(flat) == 0 {
+			flat = []chatCompletionMessage{{Role: "user", Content: "Hello"}}
+		}
+		flatResp, flatErr := a.postChatCompletions(ctx, model, flat, nil, maxTokens, reasoning)
+		if flatErr == nil {
+			return flatResp, nil
+		}
+		return nil, fmt.Errorf("%v; flat-retry: %v", err, flatErr)
+	}
+	return nil, err
+}
+
+func (a *Adapter) postChatCompletions(
+	ctx context.Context,
+	model string,
+	msgs []chatCompletionMessage,
+	tools []types.ToolDef,
+	maxTokens int,
+	reasoning bool,
+) (*types.Response, error) {
 	body := chatCompletionRequest{
 		Model:    model,
 		Messages: msgs,
@@ -256,10 +285,83 @@ func (a *Adapter) callRawChatCompletions(
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("raw chat completions POST %s: status %d: %s; %s",
-			url, resp.StatusCode, truncateStr(string(data), 400), summarizeMessages(msgs))
+		return nil, fmt.Errorf("raw chat completions POST %s: status %d: %s; %s; body_bytes=%d",
+			url, resp.StatusCode, truncateStr(string(data), 300), summarizeMessages(msgs), len(raw))
 	}
 	return parseChatCompletionJSON(data)
+}
+
+// messagesToFlatMessages collapses tool_use / tool_result into plain text turns.
+// Used as a compatibility fallback for gateways that choke on role=tool histories.
+func messagesToFlatMessages(system string, msgs []types.Message) []chatCompletionMessage {
+	out := make([]chatCompletionMessage, 0, len(msgs)+1)
+	hasUser := false
+	if system != "" {
+		out = append(out, chatCompletionMessage{Role: "system", Content: system})
+	}
+	for _, msg := range msgs {
+		role := strings.ToLower(strings.TrimSpace(string(msg.Role)))
+		var text strings.Builder
+		for _, b := range msg.Content {
+			typ := b.Type
+			if typ == "" {
+				typ = "text"
+			}
+			switch typ {
+			case "text":
+				if b.Text != "" {
+					text.WriteString(b.Text)
+				}
+			case "tool_use":
+				if b.ToolName == "" && b.ToolUseID == "" {
+					continue
+				}
+				text.WriteString("\n[tool_call ")
+				text.WriteString(b.ToolName)
+				text.WriteString(" ")
+				text.WriteString(string(b.ToolInput))
+				text.WriteString("]")
+			case "tool_result":
+				if b.ToolUseID == "" {
+					continue
+				}
+				// Represent tool output as a user turn so the model still sees it.
+				outText := b.ToolOutput
+				if outText == "" {
+					outText = "(empty tool result)"
+				}
+				if text.Len() > 0 {
+					r := role
+					if r != "assistant" {
+						r = "user"
+						hasUser = true
+					}
+					out = append(out, chatCompletionMessage{Role: r, Content: text.String()})
+					text.Reset()
+				}
+				out = append(out, chatCompletionMessage{
+					Role:    "user",
+					Content: "[tool_result " + b.ToolUseID + "] " + outText,
+				})
+				hasUser = true
+			}
+		}
+		if text.Len() == 0 {
+			continue
+		}
+		r := role
+		if r != "assistant" && r != "user" {
+			r = "user"
+		}
+		if r == "user" {
+			hasUser = true
+		}
+		out = append(out, chatCompletionMessage{Role: r, Content: text.String()})
+	}
+	if !hasUser {
+		out = append(out, chatCompletionMessage{Role: "user", Content: "Hello"})
+	}
+	return out
 }
 
 func summarizeMessages(msgs []chatCompletionMessage) string {
