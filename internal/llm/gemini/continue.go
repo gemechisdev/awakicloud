@@ -33,8 +33,8 @@ func (a *Adapter) CallContinue(
 
 	input := messagesToInteractionInput(newMessages)
 	// Never omit or null input — strict gateways reject that.
-	if input == nil {
-		input = ""
+	if input == nil || input == "" {
+		input = "Hello"
 	}
 	body := map[string]any{
 		"model": model,
@@ -59,23 +59,23 @@ func (a *Adapter) CallContinue(
 				"parameters":  t.Parameters,
 			})
 		}
-		body["tools"] = []map[string]any{{"type": "function", "functions": decls}}
-		// Also try classic functionDeclarations shape for compatibility
+		// Classic generateContent-compatible shape
 		body["tools"] = []map[string]any{{"functionDeclarations": decls}}
 	}
 
 	raw, err := json.Marshal(body)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("gemini interactions: marshal: %w", err)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json")
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("gemini interactions: http: %w", err)
+		return nil, fmt.Errorf("gemini interactions POST %s: http: %w", url, err)
 	}
 	defer resp.Body.Close()
 	data, err := io.ReadAll(resp.Body)
@@ -83,7 +83,8 @@ func (a *Adapter) CallContinue(
 		return nil, err
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("gemini interactions: status %d: %s", resp.StatusCode, truncate(string(data), 500))
+		return nil, fmt.Errorf("gemini interactions POST %s: status %d: %s; sent_body=%s",
+			url, resp.StatusCode, truncate(string(data), 400), truncate(string(raw), 400))
 	}
 	return parseInteractionResponse(data)
 }

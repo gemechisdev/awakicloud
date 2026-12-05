@@ -20,11 +20,23 @@ type ResponsesAdapter struct {
 }
 
 func NewResponsesAdapter(baseURL, apiKey string) *ResponsesAdapter {
-	if baseURL == "" {
-		baseURL = "https://api.openai.com/v1"
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		base = "https://api.openai.com/v1"
+	}
+	// Strip leaf paths if a full URL was pasted.
+	for _, suffix := range []string{"/responses", "/chat/completions"} {
+		if strings.HasSuffix(base, suffix) {
+			base = strings.TrimSuffix(base, suffix)
+			base = strings.TrimRight(base, "/")
+			break
+		}
+	}
+	if !strings.HasSuffix(base, "/v1") && !strings.Contains(base, "/v1/") {
+		base = base + "/v1"
 	}
 	return &ResponsesAdapter{
-		baseURL: strings.TrimRight(baseURL, "/"),
+		baseURL: base,
 		apiKey:  apiKey,
 		client:  &http.Client{},
 	}
@@ -51,10 +63,9 @@ func (a *ResponsesAdapter) CallContinue(
 	maxTokens int,
 ) (*types.Response, error) {
 	input := messagesToResponsesInput(messages)
-	// Always send a defined input: empty string is valid for some gateways;
-	// never omit or send null (avoids "'input' is required" / type errors).
-	if input == nil {
-		input = ""
+	// Never omit/null/empty input — gateways reject that the same way as empty messages.
+	if input == nil || input == "" {
+		input = "Hello"
 	}
 
 	body := map[string]any{
@@ -88,26 +99,31 @@ func (a *ResponsesAdapter) CallContinue(
 	if err != nil {
 		return nil, fmt.Errorf("openai responses: marshal: %w", err)
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/responses", bytes.NewReader(raw))
+	url := a.baseURL + "/responses"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+a.apiKey)
+	req.Header.Set("Accept", "application/json")
+	if a.apiKey != "" {
+		req.Header.Set("Authorization", "Bearer "+a.apiKey)
+	}
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("openai responses (%s): %w", model, err)
+		return nil, fmt.Errorf("openai responses (%s) POST %s: %w", model, url, err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("openai responses (%s): status %d: %s", model, resp.StatusCode, truncateStr(string(data), 500))
+		return nil, fmt.Errorf("openai responses (%s) POST %s: status %d: %s; sent_body=%s",
+			model, url, resp.StatusCode, truncateStr(string(data), 400), truncateStr(string(raw), 400))
 	}
 	return parseResponsesAPI(data)
 }
 
 func messagesToResponsesInput(msgs []types.Message) any {
-	if len(msgs) == 1 && msgs[0].Role == types.RoleUser {
+	if len(msgs) == 1 && strings.ToLower(string(msgs[0].Role)) == "user" {
 		var text string
 		ok := true
 		for _, b := range msgs[0].Content {
@@ -123,24 +139,29 @@ func messagesToResponsesInput(msgs []types.Message) any {
 		}
 	}
 	var items []map[string]any
+	hasUser := false
 	for _, msg := range msgs {
-		role := string(msg.Role)
-		if role == "assistant" {
-			role = "assistant"
+		role := strings.ToLower(string(msg.Role))
+		if role == "" {
+			role = "user"
 		}
 		var text strings.Builder
 		for _, b := range msg.Content {
-			if b.Type == "text" || b.Type == "" {
+			typ := b.Type
+			if typ == "" {
+				typ = "text"
+			}
+			if typ == "text" {
 				text.WriteString(b.Text)
 			}
-			if b.Type == "tool_result" {
+			if typ == "tool_result" {
 				items = append(items, map[string]any{
 					"type":    "function_call_output",
 					"call_id": b.ToolUseID,
 					"output":  b.ToolOutput,
 				})
 			}
-			if b.Type == "tool_use" {
+			if typ == "tool_use" {
 				items = append(items, map[string]any{
 					"type":      "function_call",
 					"name":      b.ToolName,
@@ -150,6 +171,9 @@ func messagesToResponsesInput(msgs []types.Message) any {
 			}
 		}
 		if text.Len() > 0 {
+			if role == "user" {
+				hasUser = true
+			}
 			items = append(items, map[string]any{
 				"type":    "message",
 				"role":    role,
@@ -158,7 +182,14 @@ func messagesToResponsesInput(msgs []types.Message) any {
 		}
 	}
 	if len(items) == 0 {
-		return ""
+		return "Hello"
+	}
+	if !hasUser {
+		items = append(items, map[string]any{
+			"type":    "message",
+			"role":    "user",
+			"content": "Hello",
+		})
 	}
 	return items
 }

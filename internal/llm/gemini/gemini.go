@@ -44,12 +44,16 @@ func (a *Adapter) Call(
 	model = strings.TrimPrefix(model, "models/")
 	reqBody := buildRequest(systemPrompt, messages, tools, maxTokens)
 
-	// Gemini rejects empty or omitted contents — always send a non-null array.
+	// Gemini rejects empty or omitted contents — always send a non-null array
+	// with at least one user turn.
 	if reqBody.Contents == nil {
 		reqBody.Contents = []genContent{}
 	}
 	if len(reqBody.Contents) == 0 {
-		return nil, fmt.Errorf("gemini call (%s): no contents to send after filtering empty parts", model)
+		reqBody.Contents = []genContent{{
+			Role:  "user",
+			Parts: []genPart{{Text: "Hello"}},
+		}}
 	}
 
 	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", a.baseURL, model, a.apiKey)
@@ -63,11 +67,12 @@ func (a *Adapter) Call(
 		return nil, err
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
+	httpReq.Header.Set("Accept", "application/json")
 
 	start := time.Now()
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("gemini call (%s, elapsed %s): http: %w", model, time.Since(start), err)
+		return nil, fmt.Errorf("gemini call (%s, elapsed %s) POST %s: http: %w", model, time.Since(start), url, err)
 	}
 	defer resp.Body.Close()
 
@@ -76,7 +81,8 @@ func (a *Adapter) Call(
 		return nil, fmt.Errorf("gemini call (%s, elapsed %s): read body: %w", model, time.Since(start), err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("gemini call (%s, elapsed %s): status %d: %s", model, time.Since(start), resp.StatusCode, truncate(string(body), 500))
+		return nil, fmt.Errorf("gemini call (%s, elapsed %s) POST %s: status %d: %s; sent_body=%s",
+			model, time.Since(start), url, resp.StatusCode, truncate(string(body), 400), truncate(string(raw), 400))
 	}
 
 	return parseResponse(body)
@@ -183,12 +189,16 @@ func buildRequest(system string, messages []types.Message, tools []types.ToolDef
 	// Gemini expects alternating user/model. Tool results are user-role functionResponse parts.
 	for _, m := range messages {
 		role := "user"
-		if m.Role == types.RoleAssistant {
+		if strings.ToLower(string(m.Role)) == "assistant" {
 			role = "model"
 		}
 		var parts []genPart
 		for _, b := range m.Content {
-			switch b.Type {
+			typ := b.Type
+			if typ == "" {
+				typ = "text"
+			}
+			switch typ {
 			case "text":
 				if b.Text != "" {
 					parts = append(parts, genPart{Text: b.Text})

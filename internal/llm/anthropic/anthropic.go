@@ -31,11 +31,9 @@ func NewAdapter(apiKey, baseURL string) *Adapter {
 	if apiKey != "" {
 		opts = append(opts, option.WithAPIKey(apiKey))
 	}
-	base := strings.TrimRight(baseURL, "/")
-	if base != "" {
+	base := normalizeAnthropicBaseURL(baseURL)
+	if base != "" && base != "https://api.anthropic.com" {
 		opts = append(opts, option.WithBaseURL(base))
-	} else {
-		base = "https://api.anthropic.com"
 	}
 	api := anthropic.NewClient(opts...)
 	return &Adapter{
@@ -46,10 +44,70 @@ func NewAdapter(apiKey, baseURL string) *Adapter {
 	}
 }
 
+func normalizeAnthropicBaseURL(baseURL string) string {
+	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
+	if base == "" {
+		return "https://api.anthropic.com"
+	}
+	for _, suffix := range []string{"/v1/messages", "/messages", "/v1"} {
+		if strings.HasSuffix(base, suffix) {
+			base = strings.TrimSuffix(base, suffix)
+			base = strings.TrimRight(base, "/")
+			break
+		}
+	}
+	return base
+}
+
+func (a *Adapter) preferRawHTTP() bool {
+	u := strings.ToLower(a.baseURL)
+	return !strings.Contains(u, "api.anthropic.com")
+}
+
 func (a *Adapter) Call(
 	ctx context.Context,
 	model string,
 	systemPrompt string,
+	messages []types.Message,
+	tools []types.ToolDef,
+	maxTokens int,
+) (*types.Response, error) {
+	start := time.Now()
+
+	// Custom / proxy endpoints: raw JSON first.
+	if a.preferRawHTTP() {
+		rawResp, rawErr := a.callRawMessages(ctx, model, systemPrompt, messages, tools, maxTokens)
+		if rawErr == nil {
+			return rawResp, nil
+		}
+		if isBadRequestError(rawErr) {
+			return nil, fmt.Errorf("anthropic call (%s, elapsed %s): %w", model, time.Since(start), rawErr)
+		}
+		// Last resort: SDK
+		sdkResp, sdkErr := a.callSDK(ctx, model, systemPrompt, messages, tools, maxTokens)
+		if sdkErr == nil {
+			return sdkResp, nil
+		}
+		return nil, fmt.Errorf("anthropic call (%s, elapsed %s): raw: %v; sdk: %w", model, time.Since(start), rawErr, sdkErr)
+	}
+
+	sdkResp, err := a.callSDK(ctx, model, systemPrompt, messages, tools, maxTokens)
+	if err == nil {
+		return sdkResp, nil
+	}
+	if isBadRequestError(err) {
+		rawResp, rawErr := a.callRawMessages(ctx, model, systemPrompt, messages, tools, maxTokens)
+		if rawErr == nil {
+			return rawResp, nil
+		}
+		return nil, fmt.Errorf("anthropic call (%s, elapsed %s): sdk: %w; raw fallback: %v", model, time.Since(start), err, rawErr)
+	}
+	return nil, fmt.Errorf("anthropic call (%s, elapsed %s): %w", model, time.Since(start), err)
+}
+
+func (a *Adapter) callSDK(
+	ctx context.Context,
+	model, systemPrompt string,
 	messages []types.Message,
 	tools []types.ToolDef,
 	maxTokens int,
@@ -68,28 +126,15 @@ func (a *Adapter) Call(
 	if len(anthTools) > 0 {
 		params.Tools = anthTools
 	}
-	// Guard: Anthropic rejects empty message lists.
 	if len(params.Messages) == 0 {
-		return nil, fmt.Errorf("anthropic call (%s): no messages to send after filtering empty content", model)
+		return nil, fmt.Errorf("anthropic sdk (%s): no messages to send after filtering empty content", model)
 	}
 
-	start := time.Now()
 	msg, err := a.client.Messages.New(ctx, params)
-	if err == nil {
-		return anthropicToResponse(msg), nil
+	if err != nil {
+		return nil, err
 	}
-
-	// Fallback for strict / proxy endpoints that reject the SDK request shape
-	// (empty content, odd union serialization, "messages required", etc.).
-	if isBadRequestError(err) {
-		rawResp, rawErr := a.callRawMessages(ctx, model, systemPrompt, messages, tools, maxTokens)
-		if rawErr == nil {
-			return rawResp, nil
-		}
-		return nil, fmt.Errorf("anthropic call (%s, elapsed %s): sdk: %w; raw fallback: %v", model, time.Since(start), err, rawErr)
-	}
-
-	return nil, fmt.Errorf("anthropic call (%s, elapsed %s): %w", model, time.Since(start), err)
+	return anthropicToResponse(msg), nil
 }
 
 func isBadRequestError(err error) bool {
@@ -104,7 +149,7 @@ func isBadRequestError(err error) bool {
 }
 
 // callRawMessages posts a classic Anthropic Messages API JSON body.
-// Always sends "messages" as a non-null array of role/content objects.
+// Always sends "messages" as a non-null array with at least one user turn.
 func (a *Adapter) callRawMessages(
 	ctx context.Context,
 	model, systemPrompt string,
@@ -113,10 +158,16 @@ func (a *Adapter) callRawMessages(
 	maxTokens int,
 ) (*types.Response, error) {
 	msgs := messagesToRawMaps(messages)
+	// Anthropic requires non-empty messages and prefers a user turn first.
 	if len(msgs) == 0 {
-		return nil, fmt.Errorf("anthropic raw: no messages to send after filtering empty content")
+		msgs = []map[string]any{
+			{"role": "user", "content": []map[string]any{{"type": "text", "text": "Hello"}}},
+		}
 	}
 
+	if maxTokens <= 0 {
+		maxTokens = 8192
+	}
 	body := map[string]any{
 		"model":      model,
 		"max_tokens": maxTokens,
@@ -132,7 +183,6 @@ func (a *Adapter) callRawMessages(
 			if p, ok := d.Parameters["properties"].(map[string]any); ok {
 				props = sanitizeAnthropicProps(p)
 			} else if d.Parameters != nil {
-				// properties-only map convention
 				if _, hasType := d.Parameters["type"]; !hasType {
 					props = sanitizeAnthropicProps(d.Parameters)
 				}
@@ -157,6 +207,9 @@ func (a *Adapter) callRawMessages(
 	if err != nil {
 		return nil, fmt.Errorf("marshal anthropic body: %w", err)
 	}
+	if !bytes.Contains(raw, []byte(`"messages":[`)) && !bytes.Contains(raw, []byte(`"messages": [`)) {
+		return nil, fmt.Errorf("anthropic raw: internal error: messages not a list; body=%s", truncateStr(string(raw), 300))
+	}
 
 	url := a.baseURL + "/v1/messages"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
@@ -164,27 +217,38 @@ func (a *Adapter) callRawMessages(
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("x-api-key", a.apiKey)
+	req.Header.Set("Accept", "application/json")
+	if a.apiKey != "" {
+		req.Header.Set("x-api-key", a.apiKey)
+		// Some OpenAI-compatible Anthropic proxies also accept Bearer.
+		req.Header.Set("Authorization", "Bearer "+a.apiKey)
+	}
 	req.Header.Set("anthropic-version", "2023-06-01")
 
 	resp, err := a.httpClient.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("anthropic raw: %w", err)
+		return nil, fmt.Errorf("anthropic raw POST %s: %w", url, err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("anthropic raw: status %d: %s", resp.StatusCode, truncateStr(string(data), 500))
+		return nil, fmt.Errorf("anthropic raw POST %s: status %d: %s; sent_body=%s",
+			url, resp.StatusCode, truncateStr(string(data), 400), truncateStr(string(raw), 400))
 	}
 	return parseAnthropicJSON(data)
 }
 
 func messagesToRawMaps(msgs []types.Message) []map[string]any {
 	out := make([]map[string]any, 0, len(msgs))
+	hasUser := false
 	for _, m := range msgs {
 		var blocks []map[string]any
 		for _, b := range m.Content {
-			switch b.Type {
+			typ := b.Type
+			if typ == "" {
+				typ = "text"
+			}
+			switch typ {
 			case "text":
 				if b.Text == "" {
 					continue
@@ -242,8 +306,10 @@ func messagesToRawMaps(msgs []types.Message) []map[string]any {
 			continue
 		}
 		role := "user"
-		if m.Role == types.RoleAssistant {
+		if strings.ToLower(string(m.Role)) == "assistant" {
 			role = "assistant"
+		} else {
+			hasUser = true
 		}
 		// Merge consecutive same-role messages (Anthropic requires alternation).
 		if len(out) > 0 {
@@ -259,6 +325,12 @@ func messagesToRawMaps(msgs []types.Message) []map[string]any {
 		out = append(out, map[string]any{
 			"role":    role,
 			"content": blocks,
+		})
+	}
+	if !hasUser {
+		out = append(out, map[string]any{
+			"role":    "user",
+			"content": []map[string]any{{"type": "text", "text": "Hello"}},
 		})
 	}
 	return out
