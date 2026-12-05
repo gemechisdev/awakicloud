@@ -169,17 +169,26 @@ func isBadRequestError(err error) bool {
 }
 
 // chatCompletionRequest is the classic OpenAI chat/completions JSON body.
-// Field tags have no omitempty on Messages so it is always present as an array.
+// Messages is never omitempty so it is always present as a JSON array.
 type chatCompletionRequest struct {
-	Model               string           `json:"model"`
-	Messages            []map[string]any `json:"messages"`
-	MaxTokens           *int             `json:"max_tokens,omitempty"`
-	MaxCompletionTokens *int             `json:"max_completion_tokens,omitempty"`
-	Tools               []map[string]any `json:"tools,omitempty"`
+	Model               string                  `json:"model"`
+	Messages            []chatCompletionMessage `json:"messages"`
+	MaxTokens           *int                    `json:"max_tokens,omitempty"`
+	MaxCompletionTokens *int                    `json:"max_completion_tokens,omitempty"`
+	Tools               []map[string]any        `json:"tools,omitempty"`
+}
+
+// chatCompletionMessage keeps role before content in JSON (stable field order).
+type chatCompletionMessage struct {
+	Role       string `json:"role"`
+	Content    any    `json:"content"` // string or []parts
+	ToolCalls  any    `json:"tool_calls,omitempty"`
+	ToolCallID string `json:"tool_call_id,omitempty"`
 }
 
 // callRawChatCompletions builds a plain JSON body matching the classic
-// OpenAI chat/completions curl example. Always sends "messages" as a JSON array.
+// OpenAI chat/completions curl example. Always sends "messages" as a JSON array
+// with at least one user turn.
 func (a *Adapter) callRawChatCompletions(
 	ctx context.Context,
 	model, systemPrompt string,
@@ -188,17 +197,9 @@ func (a *Adapter) callRawChatCompletions(
 	maxTokens int,
 	reasoning bool,
 ) (*types.Response, error) {
-	msgs := messagesToRawMaps(a.supportsVision, reasoning, systemPrompt, messages)
-	// Guarantee a non-null list even if conversion produced nothing.
-	if msgs == nil {
-		msgs = make([]map[string]any, 0)
-	}
+	msgs := messagesToRawMessages(a.supportsVision, reasoning, systemPrompt, messages)
 	if len(msgs) == 0 {
-		// Last-resort placeholder so gateways that reject empty/missing messages
-		// still receive a valid list. Prefer real turns from the caller.
-		msgs = []map[string]any{
-			{"role": "user", "content": "(empty)"},
-		}
+		msgs = []chatCompletionMessage{{Role: "user", Content: "Hello"}}
 	}
 
 	body := chatCompletionRequest{
@@ -233,10 +234,8 @@ func (a *Adapter) callRawChatCompletions(
 	if err != nil {
 		return nil, fmt.Errorf("marshal chat completions body: %w", err)
 	}
-
-	// Sanity: messages must appear as a JSON array in the wire body.
 	if !bytes.Contains(raw, []byte(`"messages":[`)) && !bytes.Contains(raw, []byte(`"messages": [`)) {
-		return nil, fmt.Errorf("raw chat completions: internal error: messages not serialized as list; body=%s", truncateStr(string(raw), 300))
+		return nil, fmt.Errorf("raw chat completions: internal error: messages not a list; body=%s", truncateStr(string(raw), 300))
 	}
 
 	url := a.baseURL + "/chat/completions"
@@ -257,48 +256,57 @@ func (a *Adapter) callRawChatCompletions(
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("raw chat completions POST %s: status %d: %s; sent_body=%s",
-			url, resp.StatusCode, truncateStr(string(data), 400), truncateStr(string(raw), 400))
+		return nil, fmt.Errorf("raw chat completions POST %s: status %d: %s; %s",
+			url, resp.StatusCode, truncateStr(string(data), 400), summarizeMessages(msgs))
 	}
 	return parseChatCompletionJSON(data)
 }
 
-func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []types.Message) []map[string]any {
-	out := make([]map[string]any, 0, len(msgs)+1)
+func summarizeMessages(msgs []chatCompletionMessage) string {
+	parts := make([]string, 0, len(msgs))
+	for i, m := range msgs {
+		clen := 0
+		switch c := m.Content.(type) {
+		case string:
+			clen = len(c)
+		case []map[string]any:
+			clen = len(c)
+		}
+		parts = append(parts, fmt.Sprintf("%d:%s(len=%d)", i, m.Role, clen))
+	}
+	return fmt.Sprintf("msgs=%d [%s]", len(msgs), strings.Join(parts, ","))
+}
+
+func messagesToRawMessages(supportsVision, reasoning bool, system string, msgs []types.Message) []chatCompletionMessage {
+	out := make([]chatCompletionMessage, 0, len(msgs)+2)
 	hasUser := false
 
+	// Put system/developer first when present.
 	if system != "" {
 		role := "system"
 		if reasoning {
 			role = "developer"
 		}
-		out = append(out, map[string]any{
-			"role":    role,
-			"content": system,
-		})
+		out = append(out, chatCompletionMessage{Role: role, Content: system})
 	}
 
 	for _, msg := range msgs {
-		// Normalize role: some stores persist the string "user"/"assistant".
-		role := strings.ToLower(string(msg.Role))
+		role := strings.ToLower(strings.TrimSpace(string(msg.Role)))
 		switch role {
 		case "user":
 			var parts []map[string]any
-			var toolResults []map[string]any
+			var toolResults []chatCompletionMessage
 			hasImage := false
 			var textOnly strings.Builder
 
 			for _, b := range msg.Content {
 				typ := b.Type
 				if typ == "" {
-					typ = "text" // some payloads omit type on plain text
+					typ = "text"
 				}
 				switch typ {
 				case "text":
-					parts = append(parts, map[string]any{
-						"type": "text",
-						"text": b.Text,
-					})
+					parts = append(parts, map[string]any{"type": "text", "text": b.Text})
 					textOnly.WriteString(b.Text)
 				case "image":
 					if supportsVision {
@@ -306,24 +314,19 @@ func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []typ
 						dataURL := fmt.Sprintf("data:%s;base64,%s", b.MimeType, b.ImageData)
 						parts = append(parts, map[string]any{
 							"type": "image_url",
-							"image_url": map[string]any{
-								"url": dataURL,
-							},
+							"image_url": map[string]any{"url": dataURL},
 						})
 					} else {
 						placeholder := "[Image omitted: model does not support vision]"
-						parts = append(parts, map[string]any{
-							"type": "text",
-							"text": placeholder,
-						})
+						parts = append(parts, map[string]any{"type": "text", "text": placeholder})
 						textOnly.WriteString(placeholder)
 						textOnly.WriteByte('\n')
 					}
 				case "tool_result":
-					toolResults = append(toolResults, map[string]any{
-						"role":         "tool",
-						"tool_call_id": b.ToolUseID,
-						"content":      b.ToolOutput,
+					toolResults = append(toolResults, chatCompletionMessage{
+						Role:       "tool",
+						ToolCallID: b.ToolUseID,
+						Content:    b.ToolOutput,
 					})
 				}
 			}
@@ -331,19 +334,13 @@ func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []typ
 			if len(parts) > 0 {
 				hasUser = true
 				if hasImage {
-					out = append(out, map[string]any{
-						"role":    "user",
-						"content": parts,
-					})
+					out = append(out, chatCompletionMessage{Role: "user", Content: parts})
 				} else {
 					content := textOnly.String()
 					if content == "" {
 						content = " "
 					}
-					out = append(out, map[string]any{
-						"role":    "user",
-						"content": content,
-					})
+					out = append(out, chatCompletionMessage{Role: "user", Content: content})
 				}
 			}
 			out = append(out, toolResults...)
@@ -351,7 +348,6 @@ func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []typ
 		case "assistant":
 			var text string
 			var toolCalls []map[string]any
-
 			for _, b := range msg.Content {
 				typ := b.Type
 				if typ == "" {
@@ -371,36 +367,20 @@ func messagesToRawMaps(supportsVision, reasoning bool, system string, msgs []typ
 					})
 				}
 			}
-
-			// Skip empty assistant turns — many OpenAI-compatible proxies
-			// reject messages with neither content nor tool_calls.
 			if text == "" && len(toolCalls) == 0 {
 				continue
 			}
-
-			asst := map[string]any{"role": "assistant"}
-			if text != "" {
-				asst["content"] = text
-			} else {
-				asst["content"] = ""
-			}
+			m := chatCompletionMessage{Role: "assistant", Content: text}
 			if len(toolCalls) > 0 {
-				asst["tool_calls"] = toolCalls
+				m.ToolCalls = toolCalls
 			}
-			out = append(out, asst)
+			out = append(out, m)
 		}
 	}
 
-	// darktrg (and similar relays) require at least one user message;
-	// system-only or empty lists are rejected with the misleading
-	// "'messages' is required and must be a list" error.
 	if !hasUser {
-		out = append(out, map[string]any{
-			"role":    "user",
-			"content": "Hello",
-		})
+		out = append(out, chatCompletionMessage{Role: "user", Content: "Hello"})
 	}
-
 	return out
 }
 
