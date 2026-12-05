@@ -204,11 +204,17 @@ func buildRequest(system string, messages []types.Message, tools []types.ToolDef
 					parts = append(parts, genPart{Text: b.Text})
 				}
 			case "image":
+				if b.ImageData == "" {
+					continue
+				}
 				parts = append(parts, genPart{InlineData: &genInlineData{
 					MimeType: b.MimeType,
 					Data:     b.ImageData,
 				}})
 			case "tool_use":
+				if b.ToolName == "" && b.ToolUseID == "" {
+					continue
+				}
 				args := b.ToolInput
 				if len(args) == 0 {
 					args = json.RawMessage(`{}`)
@@ -224,6 +230,9 @@ func buildRequest(system string, messages []types.Message, tools []types.ToolDef
 				})
 				role = "model"
 			case "tool_result":
+				if b.ToolUseID == "" && b.ToolName == "" {
+					continue
+				}
 				// Gemini wants functionResponse under user role
 				role = "user"
 				name := b.ToolName

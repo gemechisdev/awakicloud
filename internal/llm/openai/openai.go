@@ -181,7 +181,7 @@ type chatCompletionRequest struct {
 // chatCompletionMessage keeps role before content in JSON (stable field order).
 type chatCompletionMessage struct {
 	Role       string `json:"role"`
-	Content    any    `json:"content"` // string or []parts
+	Content    any    `json:"content,omitempty"` // string or []parts; omitted when empty
 	ToolCalls  any    `json:"tool_calls,omitempty"`
 	ToolCallID string `json:"tool_call_id,omitempty"`
 }
@@ -272,7 +272,14 @@ func summarizeMessages(msgs []chatCompletionMessage) string {
 		case []map[string]any:
 			clen = len(c)
 		}
-		parts = append(parts, fmt.Sprintf("%d:%s(len=%d)", i, m.Role, clen))
+		extra := ""
+		if m.ToolCalls != nil {
+			extra = "+tools"
+		}
+		if m.ToolCallID != "" {
+			extra = "+id"
+		}
+		parts = append(parts, fmt.Sprintf("%d:%s(len=%d%s)", i, m.Role, clen, extra))
 	}
 	return fmt.Sprintf("msgs=%d [%s]", len(msgs), strings.Join(parts, ","))
 }
@@ -281,7 +288,6 @@ func messagesToRawMessages(supportsVision, reasoning bool, system string, msgs [
 	out := make([]chatCompletionMessage, 0, len(msgs)+2)
 	hasUser := false
 
-	// Put system/developer first when present.
 	if system != "" {
 		role := "system"
 		if reasoning {
@@ -306,9 +312,15 @@ func messagesToRawMessages(supportsVision, reasoning bool, system string, msgs [
 				}
 				switch typ {
 				case "text":
+					if b.Text == "" {
+						continue // omit empty text blocks
+					}
 					parts = append(parts, map[string]any{"type": "text", "text": b.Text})
 					textOnly.WriteString(b.Text)
 				case "image":
+					if b.ImageData == "" {
+						continue
+					}
 					if supportsVision {
 						hasImage = true
 						dataURL := fmt.Sprintf("data:%s;base64,%s", b.MimeType, b.ImageData)
@@ -323,10 +335,17 @@ func messagesToRawMessages(supportsVision, reasoning bool, system string, msgs [
 						textOnly.WriteByte('\n')
 					}
 				case "tool_result":
+					if b.ToolUseID == "" {
+						continue // omit empty tool turns
+					}
+					outText := b.ToolOutput
+					if outText == "" {
+						outText = "(empty tool result)"
+					}
 					toolResults = append(toolResults, chatCompletionMessage{
 						Role:       "tool",
 						ToolCallID: b.ToolUseID,
-						Content:    b.ToolOutput,
+						Content:    outText,
 					})
 				}
 			}
@@ -336,11 +355,7 @@ func messagesToRawMessages(supportsVision, reasoning bool, system string, msgs [
 				if hasImage {
 					out = append(out, chatCompletionMessage{Role: "user", Content: parts})
 				} else {
-					content := textOnly.String()
-					if content == "" {
-						content = " "
-					}
-					out = append(out, chatCompletionMessage{Role: "user", Content: content})
+					out = append(out, chatCompletionMessage{Role: "user", Content: textOnly.String()})
 				}
 			}
 			out = append(out, toolResults...)
@@ -355,22 +370,36 @@ func messagesToRawMessages(supportsVision, reasoning bool, system string, msgs [
 				}
 				switch typ {
 				case "text":
-					text += b.Text
+					if b.Text != "" {
+						text += b.Text
+					}
 				case "tool_use":
+					if b.ToolName == "" && b.ToolUseID == "" {
+						continue
+					}
+					args := string(b.ToolInput)
+					if args == "" {
+						args = "{}"
+					}
 					toolCalls = append(toolCalls, map[string]any{
 						"id":   b.ToolUseID,
 						"type": "function",
 						"function": map[string]any{
 							"name":      b.ToolName,
-							"arguments": string(b.ToolInput),
+							"arguments": args,
 						},
 					})
 				}
 			}
+			// Omit completely empty assistant turns.
 			if text == "" && len(toolCalls) == 0 {
 				continue
 			}
-			m := chatCompletionMessage{Role: "assistant", Content: text}
+			m := chatCompletionMessage{Role: "assistant"}
+			if text != "" {
+				m.Content = text
+			}
+			// content omitted when empty (tool-only assistant turn)
 			if len(toolCalls) > 0 {
 				m.ToolCalls = toolCalls
 			}
@@ -477,6 +506,9 @@ func messagesToOpenAI(supportsVision, reasoning bool, system string, msgs []type
 			for _, b := range msg.Content {
 				switch b.Type {
 				case "text":
+					if b.Text == "" {
+						continue
+					}
 					parts = append(parts, openai.TextContentPart(b.Text))
 					textOnly += b.Text
 				case "image":
@@ -512,8 +544,13 @@ func messagesToOpenAI(supportsVision, reasoning bool, system string, msgs []type
 			for _, b := range msg.Content {
 				switch b.Type {
 				case "text":
-					text += b.Text
+					if b.Text != "" {
+						text += b.Text
+					}
 				case "tool_use":
+					if b.ToolName == "" && b.ToolUseID == "" {
+						continue
+					}
 					toolCalls = append(toolCalls, openai.ChatCompletionMessageToolCallParam{
 						ID: b.ToolUseID,
 						Function: openai.ChatCompletionMessageToolCallFunctionParam{

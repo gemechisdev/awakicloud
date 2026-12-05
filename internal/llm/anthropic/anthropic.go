@@ -270,6 +270,9 @@ func messagesToRawMaps(msgs []types.Message) []map[string]any {
 					},
 				})
 			case "tool_use":
+				if b.ToolName == "" && b.ToolUseID == "" {
+					continue
+				}
 				var input any = map[string]any{}
 				if len(b.ToolInput) > 0 {
 					var obj any
@@ -286,6 +289,9 @@ func messagesToRawMaps(msgs []types.Message) []map[string]any {
 					"input": input,
 				})
 			case "tool_result":
+				if b.ToolUseID == "" {
+					continue
+				}
 				outText := b.ToolOutput
 				if outText == "" {
 					if b.ToolIsErr {
@@ -416,6 +422,9 @@ func messagesToAnthropic(msgs []types.Message) []anthropic.MessageParam {
 				}
 				blocks = append(blocks, anthropic.NewImageBlockBase64(b.MimeType, b.ImageData))
 			case "tool_use":
+				if b.ToolName == "" && b.ToolUseID == "" {
+					continue
+				}
 				// Prefer a decoded object so the API sees a JSON object, not a string.
 				var input any = map[string]any{}
 				if len(b.ToolInput) > 0 {

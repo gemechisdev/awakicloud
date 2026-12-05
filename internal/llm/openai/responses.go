@@ -152,20 +152,36 @@ func messagesToResponsesInput(msgs []types.Message) any {
 				typ = "text"
 			}
 			if typ == "text" {
-				text.WriteString(b.Text)
+				if b.Text != "" {
+					text.WriteString(b.Text)
+				}
 			}
 			if typ == "tool_result" {
+				if b.ToolUseID == "" {
+					continue
+				}
+				outText := b.ToolOutput
+				if outText == "" {
+					outText = "(empty tool result)"
+				}
 				items = append(items, map[string]any{
 					"type":    "function_call_output",
 					"call_id": b.ToolUseID,
-					"output":  b.ToolOutput,
+					"output":  outText,
 				})
 			}
 			if typ == "tool_use" {
+				if b.ToolName == "" && b.ToolUseID == "" {
+					continue
+				}
+				args := string(b.ToolInput)
+				if args == "" {
+					args = "{}"
+				}
 				items = append(items, map[string]any{
 					"type":      "function_call",
 					"name":      b.ToolName,
-					"arguments": string(b.ToolInput),
+					"arguments": args,
 					"call_id":   b.ToolUseID,
 				})
 			}
