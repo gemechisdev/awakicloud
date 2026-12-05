@@ -44,6 +44,14 @@ func (a *Adapter) Call(
 	model = strings.TrimPrefix(model, "models/")
 	reqBody := buildRequest(systemPrompt, messages, tools, maxTokens)
 
+	// Gemini rejects empty or omitted contents — always send a non-null array.
+	if reqBody.Contents == nil {
+		reqBody.Contents = []genContent{}
+	}
+	if len(reqBody.Contents) == 0 {
+		return nil, fmt.Errorf("gemini call (%s): no contents to send after filtering empty parts", model)
+	}
+
 	url := fmt.Sprintf("%s/models/%s:generateContent?key=%s", a.baseURL, model, a.apiKey)
 	raw, err := json.Marshal(reqBody)
 	if err != nil {
@@ -56,18 +64,19 @@ func (a *Adapter) Call(
 	}
 	httpReq.Header.Set("Content-Type", "application/json")
 
+	start := time.Now()
 	resp, err := a.client.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("gemini: http: %w", err)
+		return nil, fmt.Errorf("gemini call (%s, elapsed %s): http: %w", model, time.Since(start), err)
 	}
 	defer resp.Body.Close()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return nil, fmt.Errorf("gemini: read body: %w", err)
+		return nil, fmt.Errorf("gemini call (%s, elapsed %s): read body: %w", model, time.Since(start), err)
 	}
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("gemini: status %d: %s", resp.StatusCode, truncate(string(body), 500))
+		return nil, fmt.Errorf("gemini call (%s, elapsed %s): status %d: %s", model, time.Since(start), resp.StatusCode, truncate(string(body), 500))
 	}
 
 	return parseResponse(body)

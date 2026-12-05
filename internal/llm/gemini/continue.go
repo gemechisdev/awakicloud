@@ -32,6 +32,10 @@ func (a *Adapter) CallContinue(
 	url := base + "/v1beta/interactions?key=" + a.apiKey
 
 	input := messagesToInteractionInput(newMessages)
+	// Never omit or null input — strict gateways reject that.
+	if input == nil {
+		input = ""
+	}
 	body := map[string]any{
 		"model": model,
 		"input": input,

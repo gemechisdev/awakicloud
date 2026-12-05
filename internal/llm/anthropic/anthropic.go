@@ -1,19 +1,26 @@
 package anthropic
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	types "github.com/gemechischala/awaki/internal/domain"
+	"io"
 	"net/http"
+	"strings"
 	"time"
+
+	types "github.com/gemechischala/awaki/internal/domain"
 
 	"github.com/anthropics/anthropic-sdk-go"
 	"github.com/anthropics/anthropic-sdk-go/option"
 )
 
 type Adapter struct {
-	client *anthropic.Client
+	client     *anthropic.Client
+	httpClient *http.Client
+	apiKey     string
+	baseURL    string
 }
 
 func NewAdapter(apiKey, baseURL string) *Adapter {
@@ -24,11 +31,19 @@ func NewAdapter(apiKey, baseURL string) *Adapter {
 	if apiKey != "" {
 		opts = append(opts, option.WithAPIKey(apiKey))
 	}
-	if baseURL != "" {
-		opts = append(opts, option.WithBaseURL(baseURL))
+	base := strings.TrimRight(baseURL, "/")
+	if base != "" {
+		opts = append(opts, option.WithBaseURL(base))
+	} else {
+		base = "https://api.anthropic.com"
 	}
 	api := anthropic.NewClient(opts...)
-	return &Adapter{client: &api}
+	return &Adapter{
+		client:     &api,
+		httpClient: httpClient,
+		apiKey:     apiKey,
+		baseURL:    base,
+	}
 }
 
 func (a *Adapter) Call(
@@ -60,11 +75,255 @@ func (a *Adapter) Call(
 
 	start := time.Now()
 	msg, err := a.client.Messages.New(ctx, params)
-	if err != nil {
-		return nil, fmt.Errorf("anthropic call (%s, elapsed %s): %w", model, time.Since(start), err)
+	if err == nil {
+		return anthropicToResponse(msg), nil
 	}
 
-	return anthropicToResponse(msg), nil
+	// Fallback for strict / proxy endpoints that reject the SDK request shape
+	// (empty content, odd union serialization, "messages required", etc.).
+	if isBadRequestError(err) {
+		rawResp, rawErr := a.callRawMessages(ctx, model, systemPrompt, messages, tools, maxTokens)
+		if rawErr == nil {
+			return rawResp, nil
+		}
+		return nil, fmt.Errorf("anthropic call (%s, elapsed %s): sdk: %w; raw fallback: %v", model, time.Since(start), err, rawErr)
+	}
+
+	return nil, fmt.Errorf("anthropic call (%s, elapsed %s): %w", model, time.Since(start), err)
+}
+
+func isBadRequestError(err error) bool {
+	if err == nil {
+		return false
+	}
+	s := strings.ToLower(err.Error())
+	return strings.Contains(s, "400") ||
+		strings.Contains(s, "bad request") ||
+		strings.Contains(s, "invalid_request") ||
+		strings.Contains(s, "messages") && (strings.Contains(s, "required") || strings.Contains(s, "empty") || strings.Contains(s, "content"))
+}
+
+// callRawMessages posts a classic Anthropic Messages API JSON body.
+// Always sends "messages" as a non-null array of role/content objects.
+func (a *Adapter) callRawMessages(
+	ctx context.Context,
+	model, systemPrompt string,
+	messages []types.Message,
+	tools []types.ToolDef,
+	maxTokens int,
+) (*types.Response, error) {
+	msgs := messagesToRawMaps(messages)
+	if len(msgs) == 0 {
+		return nil, fmt.Errorf("anthropic raw: no messages to send after filtering empty content")
+	}
+
+	body := map[string]any{
+		"model":      model,
+		"max_tokens": maxTokens,
+		"messages":   msgs,
+	}
+	if systemPrompt != "" {
+		body["system"] = systemPrompt
+	}
+	if len(tools) > 0 {
+		var rawTools []map[string]any
+		for _, d := range tools {
+			props := map[string]any{}
+			if p, ok := d.Parameters["properties"].(map[string]any); ok {
+				props = sanitizeAnthropicProps(p)
+			} else if d.Parameters != nil {
+				// properties-only map convention
+				if _, hasType := d.Parameters["type"]; !hasType {
+					props = sanitizeAnthropicProps(d.Parameters)
+				}
+			}
+			schema := map[string]any{
+				"type":       "object",
+				"properties": props,
+			}
+			if req := collectRequired(d); len(req) > 0 {
+				schema["required"] = req
+			}
+			rawTools = append(rawTools, map[string]any{
+				"name":         sanitizeAnthropicToolName(d.Name),
+				"description":  d.Description,
+				"input_schema": schema,
+			})
+		}
+		body["tools"] = rawTools
+	}
+
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("marshal anthropic body: %w", err)
+	}
+
+	url := a.baseURL + "/v1/messages"
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(raw))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("x-api-key", a.apiKey)
+	req.Header.Set("anthropic-version", "2023-06-01")
+
+	resp, err := a.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("anthropic raw: %w", err)
+	}
+	defer resp.Body.Close()
+	data, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("anthropic raw: status %d: %s", resp.StatusCode, truncateStr(string(data), 500))
+	}
+	return parseAnthropicJSON(data)
+}
+
+func messagesToRawMaps(msgs []types.Message) []map[string]any {
+	out := make([]map[string]any, 0, len(msgs))
+	for _, m := range msgs {
+		var blocks []map[string]any
+		for _, b := range m.Content {
+			switch b.Type {
+			case "text":
+				if b.Text == "" {
+					continue
+				}
+				blocks = append(blocks, map[string]any{
+					"type": "text",
+					"text": b.Text,
+				})
+			case "image":
+				if b.ImageData == "" {
+					continue
+				}
+				blocks = append(blocks, map[string]any{
+					"type": "image",
+					"source": map[string]any{
+						"type":       "base64",
+						"media_type": b.MimeType,
+						"data":       b.ImageData,
+					},
+				})
+			case "tool_use":
+				var input any = map[string]any{}
+				if len(b.ToolInput) > 0 {
+					var obj any
+					if json.Unmarshal(b.ToolInput, &obj) == nil {
+						input = obj
+					} else {
+						input = string(b.ToolInput)
+					}
+				}
+				blocks = append(blocks, map[string]any{
+					"type":  "tool_use",
+					"id":    b.ToolUseID,
+					"name":  b.ToolName,
+					"input": input,
+				})
+			case "tool_result":
+				outText := b.ToolOutput
+				if outText == "" {
+					if b.ToolIsErr {
+						outText = "(tool error with empty output)"
+					} else {
+						outText = "(empty tool result)"
+					}
+				}
+				blocks = append(blocks, map[string]any{
+					"type":        "tool_result",
+					"tool_use_id": b.ToolUseID,
+					"is_error":    b.ToolIsErr,
+					"content":     outText,
+				})
+			}
+		}
+		if len(blocks) == 0 {
+			continue
+		}
+		role := "user"
+		if m.Role == types.RoleAssistant {
+			role = "assistant"
+		}
+		// Merge consecutive same-role messages (Anthropic requires alternation).
+		if len(out) > 0 {
+			prev := out[len(out)-1]
+			if prevRole, _ := prev["role"].(string); prevRole == role {
+				if prevContent, ok := prev["content"].([]map[string]any); ok {
+					prev["content"] = append(prevContent, blocks...)
+					out[len(out)-1] = prev
+					continue
+				}
+			}
+		}
+		out = append(out, map[string]any{
+			"role":    role,
+			"content": blocks,
+		})
+	}
+	return out
+}
+
+func parseAnthropicJSON(body []byte) (*types.Response, error) {
+	var raw struct {
+		ID         string `json:"id"`
+		StopReason string `json:"stop_reason"`
+		Content    []struct {
+			Type  string          `json:"type"`
+			Text  string          `json:"text,omitempty"`
+			ID    string          `json:"id,omitempty"`
+			Name  string          `json:"name,omitempty"`
+			Input json.RawMessage `json:"input,omitempty"`
+		} `json:"content"`
+		Usage struct {
+			InputTokens  int `json:"input_tokens"`
+			OutputTokens int `json:"output_tokens"`
+		} `json:"usage"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("parse anthropic: %w", err)
+	}
+	resp := &types.Response{
+		ID:           raw.ID,
+		StopReason:   raw.StopReason,
+		InputTokens:  raw.Usage.InputTokens,
+		OutputTokens: raw.Usage.OutputTokens,
+	}
+	// Normalize stop reasons to domain values used elsewhere.
+	switch raw.StopReason {
+	case "end_turn", "stop_sequence":
+		resp.StopReason = "end_turn"
+	case "tool_use":
+		resp.StopReason = "tool_use"
+	case "max_tokens":
+		resp.StopReason = "max_tokens"
+	default:
+		if resp.StopReason == "" {
+			resp.StopReason = "end_turn"
+		}
+	}
+	for _, block := range raw.Content {
+		switch block.Type {
+		case "text":
+			if block.Text != "" {
+				resp.Content = append(resp.Content, types.TextBlock(block.Text))
+			}
+		case "tool_use":
+			input := block.Input
+			if len(input) == 0 {
+				input = json.RawMessage(`{}`)
+			}
+			resp.Content = append(resp.Content, types.ToolUseBlock(block.ID, block.Name, input))
+		}
+	}
+	return resp, nil
+}
+
+func truncateStr(s string, n int) string {
+	if len(s) <= n {
+		return s
+	}
+	return s[:n] + "..."
 }
 
 func messagesToAnthropic(msgs []types.Message) []anthropic.MessageParam {

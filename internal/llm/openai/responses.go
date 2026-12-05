@@ -51,6 +51,12 @@ func (a *ResponsesAdapter) CallContinue(
 	maxTokens int,
 ) (*types.Response, error) {
 	input := messagesToResponsesInput(messages)
+	// Always send a defined input: empty string is valid for some gateways;
+	// never omit or send null (avoids "'input' is required" / type errors).
+	if input == nil {
+		input = ""
+	}
+
 	body := map[string]any{
 		"model": model,
 		"input": input,
@@ -78,7 +84,10 @@ func (a *ResponsesAdapter) CallContinue(
 		}
 		body["tools"] = oaiTools
 	}
-	raw, _ := json.Marshal(body)
+	raw, err := json.Marshal(body)
+	if err != nil {
+		return nil, fmt.Errorf("openai responses: marshal: %w", err)
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, a.baseURL+"/responses", bytes.NewReader(raw))
 	if err != nil {
 		return nil, err
@@ -87,12 +96,12 @@ func (a *ResponsesAdapter) CallContinue(
 	req.Header.Set("Authorization", "Bearer "+a.apiKey)
 	resp, err := a.client.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("openai responses: %w", err)
+		return nil, fmt.Errorf("openai responses (%s): %w", model, err)
 	}
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("openai responses: status %d: %s", resp.StatusCode, truncateStr(string(data), 500))
+		return nil, fmt.Errorf("openai responses (%s): status %d: %s", model, resp.StatusCode, truncateStr(string(data), 500))
 	}
 	return parseResponsesAPI(data)
 }
