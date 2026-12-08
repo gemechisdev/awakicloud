@@ -210,6 +210,9 @@ func (m *Manager) hydrate(ctx context.Context, slug string) error {
 	if err != nil {
 		return fmt.Errorf("load archive for %q: %w", slug, err)
 	}
+	if !zipHasFiles(data) {
+		return os.MkdirAll(dir, 0o755) // empty archive: nothing to restore
+	}
 
 	// Extract aside and swap in, so a failed restore never leaves a partial tree.
 	if err := os.MkdirAll(m.projectsRoot(), 0o755); err != nil {

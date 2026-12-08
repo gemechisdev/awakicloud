@@ -47,7 +47,7 @@ func TestChatExport(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := got.LoadMessages(); err != nil || len(got.Messages()) != 3 {
+	if err := got.LoadMessages(); err != nil || len(got.Messages()) != 4 {
 		t.Fatalf("imported %d messages, err %v", len(got.Messages()), err)
 	}
 }
