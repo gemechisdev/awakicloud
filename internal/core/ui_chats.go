@@ -445,6 +445,15 @@ func (e *Engine) openChat(ctx context.Context, msg channel.Message, ref string) 
 	e.ui.clear()
 
 	e.syncActiveProjectIfDirty(ctx) // flush the project we are leaving
+	// Load the target project BEFORE switching, so a failed restore leaves the
+	// current chat active.
+	if info.ProjectSlug != "" && e.projects != nil {
+		if err := e.projects.ActivateProject(ctx, info.ProjectSlug); err != nil {
+			_ = msg.Reply.SendText(ctx, "Could not open chat, its project failed to load: "+err.Error())
+			e.rebindActiveWorkspace(ctx)
+			return
+		}
+	}
 	ch, err := e.chats.Switch(ctx, info.ID)
 	if err != nil {
 		_ = msg.Reply.SendText(ctx, "Could not open chat: "+err.Error())
@@ -597,7 +606,7 @@ func (e *Engine) uiChatCard(ctx context.Context, msg channel.Message, fullID, ba
 	if isCur {
 		rows = append(rows, []channel.Button{{Text: "📂 Files", CallbackData: "files:d:0"}})
 	}
-	rows = append(rows, []channel.Button{{Text: "🗑 Delete chat", CallbackData: cb("cdel", ref)}})
+	rows = append(rows, []channel.Button{{Text: "📤 Export", CallbackData: cb("cx", ref)}, {Text: "🗑 Delete chat", CallbackData: cb("cdel", ref)}})
 	back := scopeAll
 	if slug != "" {
 		back = scopeProject(slug)

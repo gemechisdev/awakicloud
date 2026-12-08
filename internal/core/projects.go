@@ -17,13 +17,20 @@ func (e *Engine) ensureProjects() *project.Manager {
 }
 
 // bindWorkspaceForChat activates scratch or project dir for the active chat.
-func (e *Engine) bindWorkspaceForChat(ctx context.Context, chatID, mode, slug string) {
+// On failure the workspace falls back to the chat's scratch dir, so nothing is
+// ever written into the previously active project.
+func (e *Engine) bindWorkspaceForChat(ctx context.Context, chatID, mode, slug string) error {
 	if e.projects == nil {
-		return
+		return nil
 	}
-	if err := e.projects.EnsureSessionWorkspace(ctx, mode, slug, chatID); err != nil {
-		log.Warn().Err(err).Str("chat", chatID).Msg("workspace bind failed")
+	err := e.projects.EnsureSessionWorkspace(ctx, mode, slug, chatID)
+	if err != nil {
+		log.Warn().Err(err).Str("chat", chatID).Str("slug", slug).Msg("workspace bind failed")
+		if serr := e.projects.ActivateScratch(chatID); serr != nil {
+			log.Warn().Err(serr).Str("chat", chatID).Msg("scratch fallback failed")
+		}
 	}
+	return err
 }
 
 // SyncActiveProject uploads zip if current chat is a project.

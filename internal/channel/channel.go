@@ -40,6 +40,7 @@ const (
 	CmdPlugin         = "plugin"
 	CmdMode           = "mode"
 	CmdExport         = "export"
+	CmdExportChat     = "export_chat"
 	CmdImport         = "import"
 	CmdFiles          = "files"
 )

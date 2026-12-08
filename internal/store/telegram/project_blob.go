@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"strconv"
 	"strings"
 	"time"
@@ -42,7 +43,7 @@ func (p *ProjectBlob) SaveArchive(ctx context.Context, meta project.Meta, zip []
 func (p *ProjectBlob) LoadArchive(ctx context.Context, slug string) (project.Meta, []byte, error) {
 	e, ok := p.s.idx.get("project", slug)
 	if !ok || e.FileID == "" {
-		return project.Meta{}, nil, fmt.Errorf("project %q not in telegram index", slug)
+		return project.Meta{}, nil, fmt.Errorf("project %q not in telegram index: %w", slug, fs.ErrNotExist)
 	}
 	data, err := p.s.api.downloadFile(ctx, e.FileID)
 	if err != nil {

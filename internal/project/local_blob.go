@@ -3,7 +3,9 @@ package project
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"sort"
@@ -122,16 +124,26 @@ func (m *MultiBlobStore) SaveArchive(ctx context.Context, meta Meta, zip []byte)
 	return nil
 }
 
+// LoadArchive returns an error wrapping fs.ErrNotExist only when no backend has
+// the archive; a real read failure is never reported as "not found".
 func (m *MultiBlobStore) LoadArchive(ctx context.Context, slug string) (Meta, []byte, error) {
-	if m.Primary != nil {
-		if meta, data, err := m.Primary.LoadArchive(ctx, slug); err == nil {
+	var failure error
+	for _, b := range []BlobStore{m.Primary, m.Secondary} {
+		if b == nil {
+			continue
+		}
+		meta, data, err := b.LoadArchive(ctx, slug)
+		if err == nil {
 			return meta, data, nil
 		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			failure = err
+		}
 	}
-	if m.Secondary != nil {
-		return m.Secondary.LoadArchive(ctx, slug)
+	if failure != nil {
+		return Meta{}, nil, failure
 	}
-	return Meta{}, nil, fmt.Errorf("archive %q not found", slug)
+	return Meta{}, nil, fmt.Errorf("archive %q: %w", slug, fs.ErrNotExist)
 }
 
 // DeleteArchive removes the durable (secondary) copy first: if the cloud is

@@ -1,10 +1,14 @@
 package project
 
 import (
+	"archive/zip"
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,9 +25,9 @@ const (
 	ModeChat    = "chat"
 	ModeProject = "project"
 
-	// maxArchiveBytes is the largest archive we will upload. Telegram rejects
-	// documents above 50MB, so stop short of that.
-	maxArchiveBytes = 45 << 20
+	// maxArchiveBytes is the largest archive we will upload. A bot may upload
+	// 50MB but can only DOWNLOAD 20MB, so anything bigger could never be restored.
+	maxArchiveBytes = 19 << 20
 )
 
 // Meta is persisted next to the working tree and in archive captions.
@@ -81,6 +85,17 @@ func (ps *ProjectState) lastSyncTime() time.Time {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	return ps.lastSync
+}
+
+// slugLocks serializes restore, sync and delete per project, so a background
+// sync never reads a tree that is still being restored.
+var slugLocks sync.Map
+
+func lockSlug(slug string) (unlock func()) {
+	v, _ := slugLocks.LoadOrStore(slug, &sync.Mutex{})
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+	return mu.Unlock
 }
 
 var psMu sync.Mutex
@@ -162,26 +177,102 @@ func (m *Manager) ActivateScratch(chatID string) error {
 	return workspace.SetRoot(dir)
 }
 
-// ActivateProject sets workspace to projects/{slug}, extracting archive if missing.
+// ActivateProject sets workspace to projects/{slug}, restoring the archive when
+// the local tree has no files. If an archive cannot be loaded it returns an
+// error and leaves the workspace unchanged: an empty stand-in would later be
+// synced over the real project.
 func (m *Manager) ActivateProject(ctx context.Context, slug string) error {
+	if !validSlug(slug) {
+		return fmt.Errorf("invalid project slug %q", slug)
+	}
+	defer lockSlug(slug)()
+	if err := m.hydrate(ctx, slug); err != nil {
+		return err
+	}
+	return workspace.SetRoot(m.ProjectDir(slug))
+}
+
+// hydrate makes sure the local tree holds the project's files. Caller holds the
+// slug lock. The marker file alone proves nothing, so the tree itself is checked.
+func (m *Manager) hydrate(ctx context.Context, slug string) error {
 	dir := m.ProjectDir(slug)
-	marker := m.metaPath(slug)
-	if _, err := os.Stat(marker); err != nil {
-		// try restore from blob store
-		meta, data, err := m.blobs.LoadArchive(ctx, slug)
-		if err != nil {
-			// create empty project dir
-			if err := os.MkdirAll(dir, 0o755); err != nil {
+	files, err := archivedPaths(dir)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if len(files) > 0 {
+		return nil // local work is newer than or equal to the archive
+	}
+	meta, data, err := m.blobs.LoadArchive(ctx, slug)
+	if errors.Is(err, fs.ErrNotExist) {
+		return os.MkdirAll(dir, 0o755) // never archived: genuinely empty
+	}
+	if err != nil {
+		return fmt.Errorf("load archive for %q: %w", slug, err)
+	}
+
+	// Extract aside and swap in, so a failed restore never leaves a partial tree.
+	if err := os.MkdirAll(m.projectsRoot(), 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.MkdirTemp(m.dataDir, ".restore-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(tmp)
+	fresh := filepath.Join(tmp, "new")
+	if err := ExtractZip(data, fresh); err != nil {
+		return fmt.Errorf("extract project %q: %w", slug, err)
+	}
+	old := filepath.Join(tmp, "old")
+	if err := os.Rename(dir, old); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if err := os.Rename(fresh, dir); err != nil {
+		_ = os.Rename(old, dir)
+		return err
+	}
+	// Carry over files that are never archived (.env, build output, the marker).
+	if err := moveMissing(old, dir); err != nil {
+		log.Warn().Err(err).Str("slug", slug).Msg("project restore: some local-only files were not carried over")
+	}
+	if local, err := readMetaFile(m.metaPath(slug)); err == nil && meta.ID == "" {
+		meta = local // some backends return no metadata; keep the id and name
+	}
+	meta.Slug = slug
+	if meta.Name == "" {
+		meta.Name = slug
+	}
+	log.Info().Str("slug", slug).Int("bytes", len(data)).Msg("project restored from archive")
+	return m.writeMeta(meta)
+}
+
+// moveMissing moves entries of src into dst without overwriting anything.
+func moveMissing(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range entries {
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		info, err := os.Lstat(to)
+		switch {
+		case os.IsNotExist(err):
+			if err := os.Rename(from, to); err != nil {
 				return err
 			}
-		} else {
-			if err := ExtractZip(data, dir); err != nil {
-				return fmt.Errorf("extract project: %w", err)
+		case err != nil:
+			return err
+		case info.IsDir() && e.IsDir():
+			if err := moveMissing(from, to); err != nil {
+				return err
 			}
-			_ = m.writeMeta(meta)
 		}
 	}
-	return workspace.SetRoot(dir)
+	return nil
 }
 
 // Create creates a new project directory and meta; does not bind chat (caller does).
@@ -290,7 +381,11 @@ func (m *Manager) ImportProject(meta Meta, overwrite bool) (effective Meta, chan
 }
 
 func (m *Manager) ReadMeta(slug string) (Meta, error) {
-	data, err := os.ReadFile(m.metaPath(slug))
+	return readMetaFile(m.metaPath(slug))
+}
+
+func readMetaFile(path string) (Meta, error) {
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return Meta{}, err
 	}
@@ -333,11 +428,23 @@ func (m *Manager) ProjectExists(ctx context.Context, slug string) (bool, Meta, e
 	return false, Meta{}, nil
 }
 
+// zipHasFiles reports whether an archive holds anything. An unreadable archive
+// counts as holding data.
+func zipHasFiles(data []byte) bool {
+	r, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	return err != nil || len(r.File) > 0
+}
+
 // Sync zips the local tree and saves to the blob store if content changed.
 // Change detection uses the content hash (file paths + contents), not zip bytes,
 // so re-zipping the same files does not trigger a re-upload.
 // lastEditor is the chat_id that triggered the change (may be empty).
 func (m *Manager) Sync(ctx context.Context, slug string, lastEditor ...string) (Meta, error) {
+	defer lockSlug(slug)()
+	return m.syncLocked(ctx, slug, lastEditor...)
+}
+
+func (m *Manager) syncLocked(ctx context.Context, slug string, lastEditor ...string) (Meta, error) {
 	meta, err := m.ReadMeta(slug)
 	if err != nil {
 		// synthesize from slug
@@ -351,17 +458,17 @@ func (m *Manager) Sync(ctx context.Context, slug string, lastEditor ...string) (
 		log.Debug().Str("slug", slug).Msg("project sync skipped (content unchanged)")
 		return meta, nil
 	}
-	// Never push an empty local tree over a non-empty cloud archive.
-	if fileCount == 0 && m.blobs != nil {
-		if cloudMeta, _, loadErr := m.blobs.LoadArchive(ctx, slug); loadErr == nil {
-			if cloudMeta.FileCount > 0 || (cloudMeta.ContentHash != "" && cloudMeta.ContentHash != contentHash) {
-				log.Warn().
-					Str("slug", slug).
-					Int("local_files", fileCount).
-					Int("cloud_files", cloudMeta.FileCount).
-					Msg("project sync refused: local empty, cloud has data")
-				return meta, fmt.Errorf("refusing to overwrite non-empty cloud archive for %q with empty local tree", slug)
-			}
+	// Never push an empty local tree over a non-empty archive. "Could not read
+	// the archive" counts as non-empty: it is exactly when data is at risk.
+	if fileCount == 0 {
+		_, old, loadErr := m.blobs.LoadArchive(ctx, slug)
+		switch {
+		case errors.Is(loadErr, fs.ErrNotExist):
+			// nothing to lose
+		case loadErr != nil:
+			return meta, fmt.Errorf("refusing to sync empty tree for %q: cannot verify existing archive: %w", slug, loadErr)
+		case zipHasFiles(old):
+			return meta, fmt.Errorf("refusing to overwrite non-empty archive for %q with empty local tree", slug)
 		}
 	}
 	// Size guard. History is worth keeping, but Telegram's document limit is
@@ -371,14 +478,16 @@ func (m *Manager) Sync(ctx context.Context, slug string, lastEditor ...string) (
 	if len(data) > maxArchiveBytes {
 		log.Warn().Str("slug", slug).Int("bytes", len(data)).
 			Msg("project archive over size limit; retrying without .git/objects")
-		trimmed, tHash, tCount, tSize, tErr := ZipTreeExceptGitObjects(m.ProjectDir(slug))
+		trimmed, _, tCount, tSize, tErr := ZipTreeExceptGitObjects(m.ProjectDir(slug))
 		if tErr != nil {
 			return meta, fmt.Errorf("project archive too large (%d bytes) and the fallback failed: %w", len(data), tErr)
 		}
 		if len(trimmed) > maxArchiveBytes {
 			return meta, fmt.Errorf("project archive too large (%d bytes) even without .git/objects; add ignores or split the project", len(trimmed))
 		}
-		data, contentHash, fileCount, totalSize = trimmed, tHash, tCount, tSize
+		// contentHash stays that of the FULL tree, which is what auto-sync
+		// compares against; otherwise it would re-upload on every tick.
+		data, fileCount, totalSize = trimmed, tCount, tSize
 		meta.GitOmitted = true
 	} else {
 		meta.GitOmitted = false
@@ -441,6 +550,7 @@ func (m *Manager) SyncIfDirty(ctx context.Context, slug string, lastEditor ...st
 // dirty flag, so a change can never be stranded (the hash is the source of
 // truth). Returns (synced, meta, err).
 func (m *Manager) SyncIfTreeChanged(ctx context.Context, slug string, lastEditor ...string) (bool, Meta, error) {
+	defer lockSlug(slug)()
 	meta, err := m.ReadMeta(slug)
 	if err != nil {
 		meta = Meta{Name: slug, Slug: slug}
@@ -470,7 +580,7 @@ func (m *Manager) SyncIfTreeChanged(ctx context.Context, slug string, lastEditor
 	if meta.ContentHash != "" && meta.ContentHash == hash {
 		return false, meta, nil // no real change — nothing to upload
 	}
-	meta, err = m.Sync(ctx, slug, lastEditor...)
+	meta, err = m.syncLocked(ctx, slug, lastEditor...)
 	if err != nil {
 		return false, meta, err
 	}
@@ -488,6 +598,7 @@ func (m *Manager) Delete(ctx context.Context, slug string) error {
 	if !validSlug(slug) {
 		return fmt.Errorf("invalid project slug %q", slug)
 	}
+	defer lockSlug(slug)()
 	if m.blobs != nil {
 		if err := m.blobs.DeleteArchive(ctx, slug); err != nil {
 			return fmt.Errorf("delete archive: %w", err)
@@ -678,6 +789,7 @@ func (m *Manager) Rename(ctx context.Context, slug, name string) (Meta, error) {
 	if len([]rune(name)) > 60 {
 		return Meta{}, fmt.Errorf("name too long (max 60 characters)")
 	}
+	defer lockSlug(slug)()
 	meta, err := m.ReadMeta(slug)
 	if err != nil {
 		if info, serr := os.Stat(m.ProjectDir(slug)); serr != nil || !info.IsDir() {
@@ -692,7 +804,7 @@ func (m *Manager) Rename(ctx context.Context, slug, name string) (Meta, error) {
 	if m.blobs != nil {
 		// Re-save the archive so the new caption reaches the cloud, but never
 		// push an empty tree (Sync's safety rule).
-		if data, contentHash, fileCount, size, zerr := ZipTree(m.ProjectDir(slug)); zerr == nil && fileCount > 0 {
+		if data, contentHash, fileCount, size, zerr := ZipTree(m.ProjectDir(slug)); zerr == nil && fileCount > 0 && len(data) <= maxArchiveBytes {
 			meta.ContentHash = contentHash
 			meta.GitHead = strings.Join(GitHeads(m.ProjectDir(slug)), ",")
 			meta.FileCount = fileCount

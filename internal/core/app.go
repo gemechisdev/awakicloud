@@ -293,6 +293,10 @@ func (e *Engine) handleCommand(ctx context.Context, msg channel.Message) {
 	case channel.CmdExport:
 		e.uiExportStart(ctx, msg)
 		return
+	case channel.CmdExportChat:
+		cmd.Result.Handled = true // delivers its own file / keyboard
+		e.cmdExportChat(ctx, msg, cmdRaw(cmd))
+		return
 	case channel.CmdImport:
 		e.uiImportStart(ctx, msg)
 		return
@@ -378,7 +382,11 @@ func (e *Engine) runAgent(ctx context.Context, msg channel.Message) {
 		_ = reply.SendText(ctx, "Error: "+err.Error())
 		return
 	}
-	e.bindWorkspaceForChat(ctx, ch.ID, ch.Mode, ch.ProjectSlug)
+	if err := e.bindWorkspaceForChat(ctx, ch.ID, ch.Mode, ch.ProjectSlug); err != nil {
+		bus.Close()
+		_ = reply.SendText(ctx, "Could not load this chat's project, so nothing was run: "+err.Error())
+		return
+	}
 
 	agentCtx = transport.WithReplier(agentCtx, reply)
 
@@ -512,7 +520,11 @@ func (e *Engine) runAgentContinue(ctx context.Context, msg channel.Message) {
 		_ = reply.SendText(ctx, "Nothing to continue — this chat has no history yet.")
 		return
 	}
-	e.bindWorkspaceForChat(ctx, ch.ID, ch.Mode, ch.ProjectSlug)
+	if err := e.bindWorkspaceForChat(ctx, ch.ID, ch.Mode, ch.ProjectSlug); err != nil {
+		bus.Close()
+		_ = reply.SendText(ctx, "Could not load this chat's project, so nothing was run: "+err.Error())
+		return
+	}
 	agentCtx = transport.WithReplier(agentCtx, reply)
 
 	permMode := permission.ModeAuto

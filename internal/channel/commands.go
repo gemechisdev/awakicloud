@@ -62,6 +62,7 @@ var Commands = []CommandSpec{
 	{Slash: "skill_add", Cmd: CmdSkillAdd, Description: "Add a skill", Help: "add a skill", Menu: true},
 	{Slash: "plugin", Cmd: CmdPlugin, Description: "Skills marketplace", Help: "skills marketplace", Menu: true},
 
+	{Slash: "export_chat", Cmd: CmdExportChat, Description: "Export this chat", Help: "[md|full|zip] — export the current chat as a file", Menu: true},
 	{Slash: "export", Cmd: CmdExport, Description: "Export data (selective ZIP)", Help: "export providers, MCP, skills, … as a ZIP", Menu: true},
 	{Slash: "import", Cmd: CmdImport, Description: "Import data from ZIP", Help: "import an awaki-export ZIP (selective)", Menu: true},
 }

@@ -162,6 +162,14 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 				e.uiChats(ctx, msg, scopeAll, 0)
 			}
 		}
+	case "cx":
+		if len(parts) >= 3 {
+			e.uiChatExport(ctx, msg, parts[2])
+		}
+	case "cxr":
+		if len(parts) >= 4 {
+			e.exportChat(ctx, msg, parts[2], parts[3])
+		}
 	case "cur":
 		e.uiCurrentChat(ctx, msg)
 	case "cmv":

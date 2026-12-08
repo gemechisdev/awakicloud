@@ -290,6 +290,11 @@ func Export(src Source, sel Selection) ([]byte, Result, error) {
 					res.Warnings = append(res.Warnings, "chat "+info.ID+": "+err.Error())
 					continue
 				}
+				// Not every backend loads messages in LoadChat.
+				if err := ch.LoadMessages(); err != nil {
+					res.Warnings = append(res.Warnings, "chat messages "+info.ID+": "+err.Error())
+					continue
+				}
 				// strip non-serialisable fields
 				meta := *ch
 				ce := ChatExport{

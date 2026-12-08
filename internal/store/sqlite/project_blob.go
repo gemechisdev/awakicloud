@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"time"
 
 	"github.com/gemechischala/awaki/internal/project"
@@ -37,7 +38,7 @@ func (p *ProjectBlobStore) SaveArchive(ctx context.Context, meta project.Meta, z
 func (p *ProjectBlobStore) LoadArchive(ctx context.Context, slug string) (project.Meta, []byte, error) {
 	ref, ok := p.Store.GetBlob("project", slug)
 	if !ok || ref.FileID == "" {
-		return project.Meta{}, nil, fmt.Errorf("project %q not in db blob index", slug)
+		return project.Meta{}, nil, fmt.Errorf("project %q not in db blob index: %w", slug, fs.ErrNotExist)
 	}
 	data, err := p.API.DownloadFile(ctx, ref.FileID)
 	if err != nil {
