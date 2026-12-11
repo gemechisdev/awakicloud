@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -530,6 +531,9 @@ func (a *Agent) requestToolApproval(ctx context.Context, name string, input map[
 		for k := range input {
 			keys = append(keys, k)
 		}
+		sort.Slice(keys, func(i, j int) bool {
+			return keys[i] == "shell" || (keys[j] != "shell" && keys[i] < keys[j])
+		})
 		if len(keys) > 6 {
 			keys = keys[:6]
 		}

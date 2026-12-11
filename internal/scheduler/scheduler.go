@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -57,6 +58,8 @@ type TaskData struct {
 	Kind      string    `json:"kind,omitempty"` // cron | once | interval (empty = cron)
 	Command   string    `json:"command"`
 	Skill     string    `json:"skill,omitempty"`
+	Mode      string    `json:"mode,omitempty"`  // agent | notify | silent
+	Shell     string    `json:"shell,omitempty"` // optional command run on fire
 	Label     string    `json:"label"`
 	Paused    bool      `json:"paused,omitempty"`
 	RunAt     time.Time `json:"run_at,omitempty"`   // absolute fire time for once
@@ -70,7 +73,7 @@ type Task struct {
 	TaskData
 	entryID cron.EntryID
 	timer   *time.Timer // one-shot
-	running atomic.Bool
+	running, retrying atomic.Bool
 }
 
 type TaskInfo struct {
@@ -159,11 +162,9 @@ func (s *Scheduler) SetCloud(cloud Cloud) {
 			}
 			continue
 		}
-		entryID, err := s.cron.AddFunc(t.Schedule, s.makeRunner(t.ID, t.Command, t.Skill))
-		if err != nil {
+		if s.addEntry(t) != nil {
 			continue
 		}
-		t.entryID = entryID
 		s.tasks[t.ID] = t
 	}
 	_ = s.saveLocalLocked()
@@ -183,12 +184,9 @@ func (s *Scheduler) SetLocation(loc *time.Location) {
 		if t.Kind == "once" {
 			continue // timer already armed with absolute time
 		}
-		entryID, err := s.cron.AddFunc(t.Schedule, s.makeRunner(t.ID, t.Command, t.Skill))
-		if err != nil {
+		if err := s.addEntry(t); err != nil {
 			log.Error().Err(err).Str("id", t.ID).Msg("failed to re-add task after timezone change")
-			continue
 		}
-		t.entryID = entryID
 	}
 	s.cron.Start()
 	log.Info().Str("location", loc.String()).Int("tasks", len(s.tasks)).Msg("scheduler timezone updated")
@@ -199,6 +197,7 @@ func (s *Scheduler) Start() error {
 		log.Warn().Err(err).Msg("failed to load schedules")
 	}
 	s.cron.Start()
+	s.catchUp()
 	log.Info().Int("tasks", len(s.tasks)).Msg("scheduler started")
 	return nil
 }
@@ -215,54 +214,45 @@ func (s *Scheduler) Add(id, schedule, command, skill, label string) error {
 }
 
 func (s *Scheduler) AddWithOptions(id, schedule, command, skill, label string, maxRuns int) error {
+	return s.AddTask(TaskData{ID: id, Schedule: schedule, Command: command, Skill: skill, Label: label, MaxRuns: maxRuns})
+}
+
+// AddTask creates or replaces a task. Run history in t is ignored.
+func (s *Scheduler) AddTask(t TaskData) error {
+	if err := t.Validate(); err != nil {
+		return err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	if existing, ok := s.tasks[id]; ok {
-		s.removeLocked(existing)
-	}
-
 	now := time.Now().In(s.cron.Location())
-	parsed, err := ParseSchedule(schedule, now)
+	parsed, err := ParseSchedule(t.Schedule, now)
 	if err != nil {
 		return err
 	}
-
-	task := &Task{
-		TaskData: TaskData{
-			ID:        id,
-			Schedule:  parsed.Display,
-			Kind:      parsed.Kind,
-			Command:   command,
-			Skill:     skill,
-			Label:     label,
-			CreatedAt: now,
-			MaxRuns:   maxRuns,
-		},
-	}
+	raw := t.Schedule
+	t.Kind, t.CreatedAt, t.Runs, t.State, t.RunAt, t.Paused = parsed.Kind, now, 0, TaskState{}, time.Time{}, false
+	task := &Task{TaskData: t}
+	old := s.tasks[t.ID]
 	if parsed.Kind == "once" {
-		task.RunAt = parsed.RunAt
-		task.MaxRuns = 1
+		task.RunAt, task.MaxRuns, task.Schedule = parsed.RunAt, 1, parsed.Display
+		if old != nil {
+			s.removeLocked(old)
+		}
 		s.armOnceLocked(task)
 	} else {
-		expr := parsed.CronExpr
-		if expr == "" {
-			expr = schedule
+		task.Schedule = parsed.CronExpr // stored form, re-parsed on restore
+		if task.Schedule == "" {
+			task.Schedule = raw
 		}
-		entryID, err := s.cron.AddFunc(expr, s.makeRunner(id, command, skill))
-		if err != nil {
-			return fmt.Errorf("invalid schedule %q: %w", schedule, err)
+		if err := s.addEntry(task); err != nil {
+			return fmt.Errorf("invalid schedule %q: %w", raw, err)
 		}
-		task.entryID = entryID
-		task.Schedule = expr
-		if parsed.Display != "" {
-			task.Schedule = parsed.Display
+		if old != nil {
+			s.removeLocked(old)
 		}
-		// store cron expr in Schedule for restore — use CronExpr for re-add
-		task.Schedule = expr
 	}
-
-	s.tasks[id] = task
+	s.tasks[t.ID] = task
 	return s.save()
 }
 
@@ -394,6 +384,16 @@ func (s *Scheduler) makeRunner(id, command, skill string) func() {
 
 		output, err := exec(ctx, id, command, skill)
 
+		if errors.Is(err, ErrBusy) {
+			if task.retrying.CompareAndSwap(false, true) {
+				time.AfterFunc(busyRetry, func() {
+					task.retrying.Store(false)
+					s.makeRunner(id, command, skill)()
+				})
+			}
+			return
+		}
+
 		elapsed := time.Since(start)
 		state := TaskState{
 			LastRunAt:      start,
@@ -447,7 +447,12 @@ func (s *Scheduler) load() error {
 		return err
 	}
 
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	for _, t := range tasks {
+		if _, loaded := s.tasks[t.ID]; loaded {
+			continue // already hydrated from cloud
+		}
 		if t.Kind == "" {
 			t.Kind = "cron"
 		}
@@ -456,7 +461,7 @@ func (s *Scheduler) load() error {
 				log.Warn().Str("id", t.ID).Msg("once task missing run_at, dropping")
 				continue
 			}
-			if time.Now().After(t.RunAt.Add(1 * time.Hour)) {
+			if time.Now().After(t.RunAt.Add(24 * time.Hour)) {
 				log.Warn().Str("id", t.ID).Time("run_at", t.RunAt).Msg("once task expired, dropping")
 				continue
 			}
@@ -464,12 +469,10 @@ func (s *Scheduler) load() error {
 			s.tasks[t.ID] = t
 			continue
 		}
-		entryID, err := s.cron.AddFunc(t.Schedule, s.makeRunner(t.ID, t.Command, t.Skill))
-		if err != nil {
+		if err := s.addEntry(t); err != nil {
 			log.Error().Err(err).Str("id", t.ID).Str("schedule", t.Schedule).Msg("failed to restore scheduled task")
 			continue
 		}
-		t.entryID = entryID
 		s.tasks[t.ID] = t
 	}
 

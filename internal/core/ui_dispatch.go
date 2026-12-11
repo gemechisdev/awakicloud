@@ -226,7 +226,14 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 		if len(parts) >= 3 {
 			e.uiTaskGet(ctx, msg, parts[2])
 		}
+	case "schednew":
+		mode := ""
+		if len(parts) >= 3 {
+			mode = parts[2]
+		}
+		e.uiNewSchedule(ctx, msg, mode)
 	case "schedules":
+		e.ui.clear()
 		e.uiSchedulesBoard(ctx, msg)
 	case "sched":
 		if len(parts) >= 3 {
@@ -625,6 +632,8 @@ func (e *Engine) handleWizardInput(ctx context.Context, msg channel.Message, w *
 	switch w.Kind {
 	case "add_provider":
 		return e.wizardAddProvider(ctx, msg, w, text)
+	case "add_schedule":
+		return e.wizardAddSchedule(ctx, msg, w.Step, text)
 	case "edit_provider":
 		return e.wizardEditProvider(ctx, msg, w, text)
 	case "add_model":

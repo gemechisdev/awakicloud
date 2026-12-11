@@ -46,6 +46,7 @@ func (e *Engine) uiSchedulesBoard(ctx context.Context, msg channel.Message) {
 	}
 
 	rows := [][]channel.Button{
+		{{Text: "➕ Add schedule", CallbackData: "ui:schednew"}},
 		{{Text: "🔄 Refresh", CallbackData: "ui:schedules"}},
 	}
 	// Action rows (cap at ~8 to keep keyboard manageable)
@@ -164,6 +165,10 @@ func (e *Engine) uiScheduleDetail(ctx context.Context, msg channel.Message, id s
 		kind = "cron"
 	}
 	fmt.Fprintf(&b, "Kind: %s\n", kind)
+	fmt.Fprintf(&b, "Mode: %s\n", firstNonBlank(t.Mode, scheduler.ModeAgent))
+	if t.Shell != "" {
+		fmt.Fprintf(&b, "Shell: %s\n", truncRunes(t.Shell, 300))
+	}
 	if !t.NextRun.IsZero() {
 		fmt.Fprintf(&b, "Next run: %s\n", t.NextRun.Local().Format(time.RFC1123))
 	}

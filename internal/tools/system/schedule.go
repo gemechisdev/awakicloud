@@ -34,7 +34,16 @@ func ScheduleTools(sched *scheduler.Scheduler) []types.Tool {
 				},
 				"command": map[string]any{
 					"type":        "string",
-					"description": "Natural-language instruction for yourself when woken (NOT a shell command).",
+					"description": "agent mode: instruction for yourself (NOT a shell command). notify mode: the exact message sent to the owner.",
+				},
+				"mode": map[string]any{
+					"type":        "string",
+					"enum":        []string{"agent", "notify", "silent"},
+					"description": "agent (default): wake you, with the shell result if shell is set. notify: send command text + status to the owner, no AI cost. silent: only run shell.",
+				},
+				"shell": map[string]any{
+					"type":        "string",
+					"description": "Optional bash command run on each fire. Required for silent mode.",
 				},
 				"skill": map[string]any{
 					"type":        "string",
@@ -49,7 +58,7 @@ func ScheduleTools(sched *scheduler.Scheduler) []types.Tool {
 					"description": "Optional max fires (0=unlimited). One-shot is always 1. e.g. every 5m with max_runs=3.",
 				},
 			},
-			Required: []string{"id", "schedule", "command"},
+			Required: []string{"id", "schedule"},
 			Handler: func(_ context.Context, input map[string]any) types.Result {
 				if sched == nil {
 					return types.Result{Output: "scheduler not available", IsErr: true}
@@ -62,17 +71,17 @@ func ScheduleTools(sched *scheduler.Scheduler) []types.Tool {
 				if err != nil {
 					return types.ErrResult(err)
 				}
-				command, err := types.GetString(input, "command")
-				if err != nil {
-					return types.ErrResult(err)
-				}
+				command := types.GetStringOpt(input, "command")
 				skill := types.GetStringOpt(input, "skill")
 				label := types.GetStringOpt(input, "label")
 				maxRuns := 0
 				if v, ok := input["max_runs"].(float64); ok && v > 0 {
 					maxRuns = int(v)
 				}
-				if err := sched.AddWithOptions(id, schedule, command, skill, label, maxRuns); err != nil {
+				if err := sched.AddTask(scheduler.TaskData{
+					ID: id, Schedule: schedule, Command: command, Skill: skill, Label: label, MaxRuns: maxRuns,
+					Mode: types.GetStringOpt(input, "mode"), Shell: types.GetStringOpt(input, "shell"),
+				}); err != nil {
 					return types.Errf("failed to schedule: %v", err)
 				}
 				var next string

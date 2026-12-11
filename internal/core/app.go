@@ -116,7 +116,7 @@ func New(p Params) *Engine {
 
 	ownerReply := p.Channel.OwnerReplier()
 	p.Scheduler.SetExecutor(func(ctx context.Context, taskID, command, skill string) (string, error) {
-		return eng.RunScheduledTask(ctx, ownerReply, taskID, command, skill)
+		return eng.runScheduledByMode(ctx, ownerReply, taskID, command, skill)
 	})
 
 	return eng
@@ -614,7 +614,7 @@ func (e *Engine) RunScheduledTask(ctx context.Context, reply transport.Replier, 
 	busy := e.active != nil
 	e.mu.Unlock()
 	if busy {
-		return "", fmt.Errorf("agent busy, will retry")
+		return "", scheduler.ErrBusy
 	}
 
 	agentCtx, cancel := context.WithCancel(ctx)

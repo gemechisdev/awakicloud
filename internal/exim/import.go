@@ -334,7 +334,7 @@ func Import(data []byte, tgt Target, sel Selection) (Result, error) {
 					if exists {
 						_ = tgt.Scheduler.Remove(t.ID)
 					}
-					if err := tgt.Scheduler.AddWithOptions(t.ID, t.Schedule, t.Command, t.Skill, t.Label, t.MaxRuns); err != nil {
+					if err := tgt.Scheduler.AddTask(t.TaskData); err != nil {
 						res.Warnings = append(res.Warnings, "schedule "+t.ID+": "+err.Error())
 						continue
 					}
