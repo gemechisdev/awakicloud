@@ -745,6 +745,12 @@ func (e *Engine) wizardPickProtocol(ctx context.Context, msg channel.Message, sh
 func (e *Engine) wizardEditProvider(ctx context.Context, msg channel.Message, w *uiWizard, text string) bool {
 	id := w.ProviderID
 	var name, base, key *string
+	if w.Field == "rate_limit" {
+		if err := e.providers.SetRateLimit(id, text); err != nil {
+			_ = msg.Reply.SendText(ctx, err.Error())
+			return true // keep waiting for a valid value
+		}
+	}
 	switch w.Field {
 	case "name":
 		name = &text

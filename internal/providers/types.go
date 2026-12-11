@@ -81,6 +81,8 @@ type Provider struct {
 	BaseURL  string   `json:"base_url"`
 	Protocol Protocol `json:"protocol"`
 	APIKey   string   `json:"api_key"` // stored in data dir; treat as secret
+	// RateLimit is e.g. "10/min, 500/day"; empty means unlimited.
+	RateLimit string `json:"rate_limit,omitempty"`
 }
 
 // Model is a selectable model record bound to a provider (Awaki AIModel).

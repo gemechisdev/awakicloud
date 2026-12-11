@@ -44,6 +44,8 @@ type CallOptions struct {
 	PreviousID string
 	// Stateless forces full-history mode even when the adapter supports continuation.
 	Stateless bool
+	// Optional calls (titles, summaries) are skipped rather than rate-limit queued.
+	Optional bool
 }
 
 type Client struct {
@@ -134,21 +136,39 @@ func (c *Client) Call(ctx context.Context, messages []Message, opts CallOptions)
 		maxTokens = 8192
 	}
 
-	callCtx, cancel := c.callCtx(ctx)
-	defer cancel()
-
-	useCont := ContinuationEnabled() && !opts.Stateless
-	if useCont {
-		if cont, ok := c.adapter.(Continuer); ok && cont.SupportsContinuation() {
-			resp, err := cont.CallContinue(callCtx, c.model, sys, opts.PreviousID, messages, tools, maxTokens)
-			if err == nil {
-				return resp, nil
-			}
-			// Fall back to full-history generateContent / chat completions.
+	rates, _ := ParseRates(c.provider.RateLimit)
+	send := func() (*Response, error) {
+		// Wait on the parent context so pauses don't eat the call timeout.
+		if err := waitSlot(ctx, c.provider.RateKey, rates, opts.Optional); err != nil {
+			return nil, err
 		}
+		callCtx, cancel := c.callCtx(ctx)
+		defer cancel()
+		if ContinuationEnabled() && !opts.Stateless {
+			if cont, ok := c.adapter.(Continuer); ok && cont.SupportsContinuation() {
+				resp, err := cont.CallContinue(callCtx, c.model, sys, opts.PreviousID, messages, tools, maxTokens)
+				// Fall back to full history, except on 429 (handled below).
+				if err == nil || (len(rates) > 0 && isRateLimited(err)) {
+					return resp, err
+				}
+			}
+		}
+		return c.adapter.Call(callCtx, c.model, sys, messages, tools, maxTokens)
 	}
 
-	return c.adapter.Call(callCtx, c.model, sys, messages, tools, maxTokens)
+	resp, err := send()
+	// The provider can still say 429 (usage elsewhere): wait a window and resend.
+	for try := 0; try < 3 && len(rates) > 0 && !opts.Optional && isRateLimited(err) && ctx.Err() == nil; try++ {
+		window := rates[0].Window
+		for _, r := range rates {
+			window = min(window, r.Window)
+		}
+		if perr := pause(ctx, window); perr != nil {
+			return nil, perr
+		}
+		resp, err = send()
+	}
+	return resp, err
 }
 
 func (c *Client) SupportsContinuation() bool {

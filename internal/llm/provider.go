@@ -12,6 +12,7 @@ import (
 
 // Provider is a resolved connection + model used for one agent run.
 type Provider struct {
+	RateKey, RateLimit string // per-provider request limit, see ParseRates
 	ID              string        `json:"id"`
 	Label           string        `json:"label"`
 	Model           string        `json:"model"` // wire model id sent to the API

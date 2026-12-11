@@ -38,5 +38,7 @@ func ToLLMProvider(p Provider, m Model, timeout time.Duration) (*llm.Provider, e
 		ContextWindow:  cw,
 		SupportsVision: m.Capabilities.Images,
 		Timeout:        timeout,
+		RateKey:        p.ID,
+		RateLimit:      p.RateLimit,
 	}, nil
 }

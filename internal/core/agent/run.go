@@ -34,10 +34,8 @@ type RunInput struct {
 	PermissionMode string
 	// ExtraSystem is appended to the system prompt for this run only (e.g. scheduled tasks).
 	ExtraSystem string
-	// Continue resumes from Messages without requiring a new user task.
-	// When true and UserBlocks is empty, a protocol-neutral continue prompt is
-	// injected so every provider (OpenAI / Anthropic / Gemini) sees a normal
-	// user turn and can pick up incomplete work from history.
+	// Continue (with empty UserBlocks) sends the pending request from history
+	// as-is; no prompt is injected.
 	Continue bool
 }
 
@@ -95,30 +93,31 @@ func (a *Agent) Run(ctx context.Context, input RunInput, sink transport.Sink) er
 		}
 	}()
 
-	userBlocks := input.UserBlocks
-	if input.Continue && len(userBlocks) == 0 {
-		// Neutral continue cue — works for all wire protocols because it is
-		// just another user text turn on top of the existing history.
-		userBlocks = []types.ContentBlock{
-			types.TextBlock("Continue from where you left off. Resume any incomplete work; do not repeat steps that already succeeded."),
+	ctx = llm.WithWaitNotice(ctx, func(d time.Duration) {
+		a.emit(transport.MidMessageEvent{Text: "⏳ Rate limit: resuming automatically in " + d.Round(time.Second).String()})
+	})
+
+	msgs := append([]types.Turn(nil), input.Messages...)
+	appendUser := func(blocks []types.ContentBlock) {
+		turn := types.Turn{Role: string(types.RoleUser), Content: blocks, Timestamp: time.Now()}
+		// The orchestrator persists the turn when it sees this event.
+		a.emit(transport.MessageEvent{Turn: turn})
+		msgs = append(msgs, turn)
+	}
+	switch {
+	case input.Continue && len(input.UserBlocks) == 0:
+		// Resume exactly: no new prompt, just send the pending request.
+		if !Resumable(msgs) {
+			return fmt.Errorf("agent.Run: nothing to continue")
 		}
+		if results := interruptedResults(msgs); len(results) > 0 {
+			appendUser(results)
+		}
+	case len(input.UserBlocks) == 0:
+		return fmt.Errorf("agent.Run: empty user message")
+	default:
+		appendUser(input.UserBlocks)
 	}
-	if len(userBlocks) == 0 {
-		return fmt.Errorf("agent.Run: empty user message (nothing to continue)")
-	}
-
-	// The new user message is persisted like any other turn — the orchestrator
-	// writes it when it sees this event.
-	userTurn := types.Turn{
-		Role:      string(types.RoleUser),
-		Content:   userBlocks,
-		Timestamp: time.Now(),
-	}
-	a.emit(transport.MessageEvent{Turn: userTurn})
-
-	msgs := make([]types.Turn, 0, len(input.Messages)+1)
-	msgs = append(msgs, input.Messages...)
-	msgs = append(msgs, userTurn)
 
 	var total types.Usage
 	var finalText string // last assistant text produced; reported in DoneEvent

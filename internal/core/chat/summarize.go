@@ -103,7 +103,7 @@ func (m *Manager) summarize(ctx context.Context, ch *store.Chat) {
 
 	resp, err := m.llm.Call(ctx, []types.Message{
 		types.NewUserMessage(types.TextBlock(prompt)),
-	}, llm.CallOptions{
+	}, llm.CallOptions{Optional: true, 
 		System:    "You summarize conversations into structured JSON. Be concise and accurate.",
 		NoTools:   true,
 		MaxTokens: summaryMaxTokens,

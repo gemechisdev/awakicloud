@@ -80,7 +80,12 @@ func (e *Engine) uiProviderDetail(ctx context.Context, msg channel.Message, id s
 	b.WriteString(fmt.Sprintf("🔹 Provider: %s\n\n", p.Name))
 	b.WriteString(fmt.Sprintf("Protocol: %s\n", p.Protocol.DisplayName()))
 	b.WriteString(fmt.Sprintf("Base URL: %s\n", p.BaseURL))
-	b.WriteString(fmt.Sprintf("API key: %s\n\n", providers.MaskKey(p.APIKey)))
+	b.WriteString(fmt.Sprintf("API key: %s\n", providers.MaskKey(p.APIKey)))
+	limit := p.RateLimit
+	if limit == "" {
+		limit = "unlimited"
+	}
+	b.WriteString("Rate limit: " + limit + "\n\n")
 	b.WriteString(fmt.Sprintf("Models (%d):", len(models)))
 
 	rows := [][]channel.Button{{
@@ -171,6 +176,7 @@ func (e *Engine) uiStartEditProvider(ctx context.Context, msg channel.Message, i
 			{{Text: "Base URL", CallbackData: "ui:prvf:" + id + ":base_url"}},
 			{{Text: "Protocol", CallbackData: "ui:prvf:" + id + ":protocol"}},
 			{{Text: "API Key", CallbackData: "ui:prvf:" + id + ":api_key"}},
+			{{Text: "⏱ Rate limit", CallbackData: "ui:prvf:" + id + ":rate_limit"}},
 			{{Text: "⬅ Back", CallbackData: "ui:prv:" + id}},
 		},
 	})
@@ -192,6 +198,7 @@ func (e *Engine) uiEditProviderField(ctx context.Context, msg channel.Message, i
 	prompt := map[string]string{
 		"name": "Send the new provider name.", "base_url": "Send the new base URL.",
 		"api_key": "Send the new API key (stored securely, never logged in full).",
+		"rate_limit": "Send the request limit, e.g. 1/min, 10/min or 60/min, 1000/day.\nUnits: sec, min, hour, day, month. Send off for unlimited.",
 	}[field]
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "✏️ " + prompt + "\n\nSend /cancel to abort.",

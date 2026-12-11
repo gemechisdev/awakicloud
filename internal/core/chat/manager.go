@@ -114,7 +114,7 @@ Message: ` + firstUserMsg
 
 	resp, err := m.llm.Call(ctx, []types.Message{
 		types.NewUserMessage(types.TextBlock(prompt)),
-	}, llm.CallOptions{
+	}, llm.CallOptions{Optional: true, 
 		System:    "You generate concise chat titles. Max 10 words. No quotes, no trailing punctuation, no explanation.",
 		NoTools:   true,
 		MaxTokens: 40,

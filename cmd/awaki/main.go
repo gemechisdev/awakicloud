@@ -167,6 +167,7 @@ func buildEngine(ctx context.Context, cfg *config.Config, ch channel.Channel) (*
 		return nil, fmt.Errorf("init store: %w", err)
 	}
 
+	llm.SetRateStatePath(filepath.Join(cfg.DataDir, "ratelimits.json"))
 	provStore, err := providers.NewStore(cfg.DataDir)
 	if err != nil {
 		return nil, fmt.Errorf("providers store: %w", err)

@@ -515,9 +515,9 @@ func (e *Engine) runAgentContinue(ctx context.Context, msg channel.Message) {
 		_ = reply.SendText(ctx, "Error: "+err.Error())
 		return
 	}
-	if len(ch.Messages()) == 0 {
+	if !agent.Resumable(ch.Messages()) {
 		bus.Close()
-		_ = reply.SendText(ctx, "Nothing to continue — this chat has no history yet.")
+		_ = reply.SendText(ctx, "Nothing pending: the last reply finished. Send a message to carry on.")
 		return
 	}
 	if err := e.bindWorkspaceForChat(ctx, ch.ID, ch.Mode, ch.ProjectSlug); err != nil {
@@ -534,13 +534,13 @@ func (e *Engine) runAgentContinue(ctx context.Context, msg channel.Message) {
 
 	input := agent.RunInput{
 		Messages:       ch.Messages(),
-		UserBlocks:     nil, // Continue injects a neutral resume prompt
+		UserBlocks:     nil, // resume the pending request as-is
 		Continue:       true,
 		PermissionMode: permMode.String(),
 	}
 	sink := newAgentSink(agentCtx, ch, bus)
 
-	_ = reply.SendText(ctx, "▶️ Continuing with current model…")
+	_ = reply.SendText(ctx, "▶️ Resuming…")
 
 	go func() {
 		defer bus.Close()

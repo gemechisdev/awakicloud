@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gemechischala/awaki/internal/llm"
 	"github.com/google/uuid"
 )
 
@@ -617,4 +618,24 @@ func (s *Store) ActivePair() (Model, Provider, error) {
 		}
 	}
 	return Model{}, Provider{}, fmt.Errorf("provider %q for active model not found", m.ProviderID)
+}
+
+// SetRateLimit stores a provider's request limit ("" or "off" clears it).
+func (s *Store) SetRateLimit(id, spec string) error {
+	if _, err := llm.ParseRates(spec); err != nil {
+		return err
+	}
+	spec = strings.ToLower(strings.TrimSpace(spec))
+	if spec == "off" {
+		spec = ""
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := range s.cfg.Providers {
+		if s.cfg.Providers[i].ID == id {
+			s.cfg.Providers[i].RateLimit = spec
+			return s.save()
+		}
+	}
+	return fmt.Errorf("provider not found")
 }
