@@ -9,7 +9,7 @@
 // silently become unrecoverable once they grow past it. MTProto has no such
 // limit (2 GB per file), which is what makes the wall go away.
 //
-// File ids
+// # File ids
 //
 // Bot-API file ids are opaque, so MTProto can't use them. mtg therefore mints
 // its own 128-bit tokens (the document's file_unique_id, hex-encoded) at

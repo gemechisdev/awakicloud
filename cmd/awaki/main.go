@@ -30,6 +30,7 @@ import (
 	"github.com/gemechischala/awaki/internal/store/local"
 	sqlstore "github.com/gemechischala/awaki/internal/store/sqlite"
 	tgstore "github.com/gemechischala/awaki/internal/store/telegram"
+	"github.com/gemechischala/awaki/internal/store/telegram/mtg"
 	"github.com/gemechischala/awaki/internal/tasks"
 	"github.com/gemechischala/awaki/internal/tools"
 	"github.com/gemechischala/awaki/internal/tools/comm"
@@ -40,6 +41,12 @@ import (
 )
 
 var dbSyncer *sqlstore.Syncer
+
+// storageAPI is the Telegram storage transport used by the DB syncer and the
+// project blob store. It is the plain HTTP Bot API client unless the MTProto
+// transport is enabled, in which case it is an mtg.Hybrid (MTProto for files,
+// HTTP for the rest). Set by buildStore, read by buildEngine.
+var storageAPI sqlstore.TGAPI
 
 func main() {
 	cfg, err := config.Load()
@@ -323,16 +330,14 @@ func buildEngine(ctx context.Context, cfg *config.Config, ch channel.Channel) (*
 
 	// Project workspaces: zip binaries on Telegram, pointers in SQLite.
 	var blobs project.BlobStore = project.NewLocalBlobStore(filepath.Join(cfg.DataDir, "project-archives"))
-	if ss, ok := st.(*sqlstore.Store); ok && cfg.Telegram.StorageID != 0 && cfg.Telegram.Token != "" {
-		if api, err := tgstore.NewDBSyncAPI(cfg.Telegram.Token); err == nil {
-			blobs = &project.MultiBlobStore{
-				Primary: project.NewLocalBlobStore(filepath.Join(cfg.DataDir, "project-archives")),
-				Secondary: &sqlstore.ProjectBlobStore{
-					Store:  ss,
-					API:    api,
-					ChatID: cfg.Telegram.StorageID,
-				},
-			}
+	if ss, ok := st.(*sqlstore.Store); ok && cfg.Telegram.StorageID != 0 && cfg.Telegram.Token != "" && storageAPI != nil {
+		blobs = &project.MultiBlobStore{
+			Primary: project.NewLocalBlobStore(filepath.Join(cfg.DataDir, "project-archives")),
+			Secondary: &sqlstore.ProjectBlobStore{
+				Store:  ss,
+				API:    storageAPI,
+				ChatID: cfg.Telegram.StorageID,
+			},
 		}
 	} else if ts, ok := st.(*tgstore.Store); ok {
 		blobs = &project.MultiBlobStore{
@@ -489,8 +494,8 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 	//   2) else restore previous version from Telegram (pinned manifest / db)
 	//   3) else create a fresh database (first install)
 	if cfg.Telegram.StorageID != 0 && cfg.Telegram.Token != "" {
-		var api sqlstore.TGAPI
 		var err error
+		var mtMgr *mtg.Manager
 		if cfg.Telegram.MTProtoEnabled {
 			log.Info().Msg("mtg: MTProto bot transport enabled (AWAKI_TG_TRANSPORT=mtproto)")
 			if cfg.Telegram.APIID == 0 || cfg.Telegram.APIHash == "" {
@@ -501,10 +506,23 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 			sqlstore.SetSnapshotLimits(int(cfg.MTProtoCap))
 			project.SetArchiveLimit(int(cfg.MTProtoCap))
 			log.Info().Int64("cap_mb", cfg.MTProtoCap>>20).Msg("mtg: storage size caps raised for MTProto transport")
+
+			// Start the process-lifetime MTProto connection now so it is warm
+			// by the time the first download happens. Non-blocking.
+			mtMgr = mtg.NewManager(cfg.Telegram.Token, cfg.Telegram.APIID, cfg.Telegram.APIHash,
+				filepath.Join(cfg.DataDir, "mtg.session"))
+			mtMgr.Start(ctx)
 		}
-		api, err = tgstore.NewDBSyncAPI(cfg.Telegram.Token)
+		api, err := tgstore.NewDBSyncAPI(cfg.Telegram.Token)
 		if err != nil {
 			return nil, fmt.Errorf("telegram db sync api: %w", err)
+		}
+		// Route file bytes through the hybrid: MTProto-minted tokens ride
+		// MTProto (no 20 MB limit), legacy Bot API file_ids stay on HTTP.
+		if mtMgr != nil {
+			storageAPI = mtg.NewHybrid(api, mtMgr)
+		} else {
+			storageAPI = api
 		}
 
 		if sqlstore.LocalDBUsable(dbPath) {
@@ -516,7 +534,7 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 				log.Warn().Msg("sqlite: local db unusable; moved aside, will try telegram")
 			}
 			bctx, cancel := context.WithTimeout(ctx, 90*time.Second)
-			ok, berr := sqlstore.BootstrapFromTelegram(bctx, api, cfg.Telegram.StorageID, dbPath)
+			ok, berr := sqlstore.BootstrapFromTelegram(bctx, storageAPI, cfg.Telegram.StorageID, dbPath)
 			cancel()
 			if ok {
 				log.Info().Msg("sqlite: restored previous version from telegram cloud")
@@ -544,7 +562,7 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 		}
 		// Import legacy files only when DB still has no identity/config content.
 		st.MigrateFromDir(cfg.DataDir)
-		dbSyncer = sqlstore.NewSyncer(st, api, cfg.Telegram.StorageID, 30*time.Second)
+		dbSyncer = sqlstore.NewSyncer(st, storageAPI, cfg.Telegram.StorageID, 30*time.Second)
 		// Continue the version history instead of restarting at v1.
 		sctx, scancel := context.WithTimeout(ctx, 20*time.Second)
 		dbSyncer.SeedFromTelegram(sctx)
