@@ -489,7 +489,20 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 	//   2) else restore previous version from Telegram (pinned manifest / db)
 	//   3) else create a fresh database (first install)
 	if cfg.Telegram.StorageID != 0 && cfg.Telegram.Token != "" {
-		api, err := tgstore.NewDBSyncAPI(cfg.Telegram.Token)
+		var api sqlstore.TGAPI
+		var err error
+		if cfg.Telegram.MTProtoEnabled {
+			log.Info().Msg("mtg: MTProto bot transport enabled (AWAKI_TG_TRANSPORT=mtproto)")
+			if cfg.Telegram.APIID == 0 || cfg.Telegram.APIHash == "" {
+				return nil, fmt.Errorf("MTProto transport enabled but AWAKI_TG_API_ID and AWAKI_TG_API_HASH are not set (https://my.telegram.org — free, no login)")
+			}
+			// Raise the 19 MB Bot API caps to the MTProto cap (default 100 MB,
+			// override with AWAKI_MT_PROTO_CAP_MB).
+			sqlstore.SetSnapshotLimits(int(cfg.MTProtoCap))
+			project.SetArchiveLimit(int(cfg.MTProtoCap))
+			log.Info().Int64("cap_mb", cfg.MTProtoCap>>20).Msg("mtg: storage size caps raised for MTProto transport")
+		}
+		api, err = tgstore.NewDBSyncAPI(cfg.Telegram.Token)
 		if err != nil {
 			return nil, fmt.Errorf("telegram db sync api: %w", err)
 		}

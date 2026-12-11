@@ -30,6 +30,19 @@ const (
 	maxArchiveBytes = 19 << 20
 )
 
+// effectiveArchiveBytes is the cap used by syncLocked; overridden by
+// SetArchiveLimit at boot. Defaults to maxArchiveBytes (19 MB, Bot API).
+var effectiveArchiveBytes = maxArchiveBytes
+
+// SetArchiveLimit raises the project-archive size cap. Pass 0 to keep the
+// default 19 MB; pass a larger value when the transport is MTProto (which has
+// no 20 MB download limit).
+func SetArchiveLimit(maxBytes int) {
+	if maxBytes > 0 && maxBytes > effectiveArchiveBytes {
+		effectiveArchiveBytes = maxBytes
+	}
+}
+
 // Meta is persisted next to the working tree and in archive captions.
 type Meta struct {
 	ID          string    `json:"id"`
@@ -478,14 +491,14 @@ func (m *Manager) syncLocked(ctx context.Context, slug string, lastEditor ...str
 	// 50MB, so an oversized archive is re-taken without the object database
 	// (refs, HEAD and packed-refs still ship, which keeps the present state) and
 	// the degradation is recorded instead of failing the sync outright.
-	if len(data) > maxArchiveBytes {
+	if len(data) > effectiveArchiveBytes {
 		log.Warn().Str("slug", slug).Int("bytes", len(data)).
 			Msg("project archive over size limit; retrying without .git/objects")
 		trimmed, _, tCount, tSize, tErr := ZipTreeExceptGitObjects(m.ProjectDir(slug))
 		if tErr != nil {
 			return meta, fmt.Errorf("project archive too large (%d bytes) and the fallback failed: %w", len(data), tErr)
 		}
-		if len(trimmed) > maxArchiveBytes {
+		if len(trimmed) > effectiveArchiveBytes {
 			return meta, fmt.Errorf("project archive too large (%d bytes) even without .git/objects; add ignores or split the project", len(trimmed))
 		}
 		// contentHash stays that of the FULL tree, which is what auto-sync
@@ -807,7 +820,7 @@ func (m *Manager) Rename(ctx context.Context, slug, name string) (Meta, error) {
 	if m.blobs != nil {
 		// Re-save the archive so the new caption reaches the cloud, but never
 		// push an empty tree (Sync's safety rule).
-		if data, contentHash, fileCount, size, zerr := ZipTree(m.ProjectDir(slug)); zerr == nil && fileCount > 0 && len(data) <= maxArchiveBytes {
+		if data, contentHash, fileCount, size, zerr := ZipTree(m.ProjectDir(slug)); zerr == nil && fileCount > 0 && len(data) <= effectiveArchiveBytes {
 			meta.ContentHash = contentHash
 			meta.GitHead = strings.Join(GitHeads(m.ProjectDir(slug)), ",")
 			meta.FileCount = fileCount

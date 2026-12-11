@@ -23,6 +23,9 @@ type TelegramConfig struct {
 	SessionPath  string
 	CodeFile     string
 	ChannelTitle string
+
+	// MTProto bot transport (no user account; auth via bot token + app identity).
+	MTProtoEnabled bool
 }
 
 type LLMConfig struct {
@@ -52,6 +55,11 @@ type Config struct {
 	// StorageBackend is an explicit acknowledgement of a backend that cannot
 	// offer durable state. Empty means "not acknowledged" — see buildStore.
 	StorageBackend string
+
+	// MTProtoCap is the per-file cap for the MTProto transport. The cloud Bot
+	// API caps bot downloads at 20 MB; MTProto does not, so when enabled the
+	// SQLite syncer and project archiver may use up to this size.
+	MTProtoCap int64
 
 	Telegram  TelegramConfig
 	LLM       LLMConfig
@@ -136,6 +144,12 @@ func Load() (*Config, error) {
 		}
 	}
 
+	// AWAKI_TG_TRANSPORT=mtproto enables the MTProto bot transport (no user
+	// account). Requires AWAKI_TG_API_ID + AWAKI_TG_API_HASH + TELEGRAM_BOT_TOKEN.
+	if env("AWAKI_TG_TRANSPORT") == "mtproto" {
+		cfg.Telegram.MTProtoEnabled = true
+	}
+
 	if s := env("AWAKI_MAX_TOKENS"); s != "" {
 		if v, err := strconv.Atoi(s); err == nil && v > 0 {
 			cfg.LLM.MaxTokens = v
@@ -149,6 +163,16 @@ func Load() (*Config, error) {
 	}
 	if cfg.LLM.Timeout <= 0 {
 		cfg.LLM.Timeout = 3 * time.Minute
+	}
+
+	// MTProto per-file cap. Default 100 MB: comfortable for a growing SQLite
+	// database and project zip without risking the 2 GB MTProto limit or
+	// exhausting disk on restore. Override with AWAKI_MT_PROTO_CAP_MB.
+	cfg.MTProtoCap = 100 << 20
+	if s := env("AWAKI_MT_PROTO_CAP_MB"); s != "" {
+		if v, err := strconv.Atoi(s); err == nil && v > 0 {
+			cfg.MTProtoCap = int64(v) << 20
+		}
 	}
 
 	if s := env("AWAKI_SCHEDULER_TASK_TIMEOUT"); s != "" {

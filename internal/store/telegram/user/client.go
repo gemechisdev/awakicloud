@@ -270,7 +270,7 @@ func (c *Client) DownloadMessageDocument(ctx context.Context, msgID int) ([]byte
 	}
 	d := downloader.NewDownloader()
 	var buf writerBuffer
-	_, err = d.Download(c.tg, doc.AsInputDocumentFileLocation()).WithThreads(2).Stream(ctx, &buf)
+	_, err = d.Download(c.tg, doc.AsInputDocumentFileLocation("")).WithThreads(2).Stream(ctx, &buf)
 	if err != nil {
 		return nil, err
 	}

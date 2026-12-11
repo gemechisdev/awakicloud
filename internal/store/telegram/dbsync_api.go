@@ -8,6 +8,18 @@ import (
 	"github.com/go-telegram/bot/models"
 )
 
+// MTGAPI is the MTProto transport surface. Implemented by mtg.Service.
+// Defined here so that bootstrap can accept either the HTTP or MTProto
+// downloader without importing mtg directly (which is guarded by !nogotd).
+type MTGAPI interface {
+	SendDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) (int, string, error)
+	DownloadFile(ctx context.Context, fileID string) ([]byte, error)
+	DeleteMessage(ctx context.Context, chatID int64, messageID int) error
+	PinMessage(ctx context.Context, chatID int64, messageID int) error
+	GetChatPinnedFile(ctx context.Context, chatID int64) (caption, fileID string, msgID int, err error)
+	SendOrEditText(ctx context.Context, chatID int64, text string, editMsgID int) (int, error)
+}
+
 // DBSyncAPI adapts the bot storage API for sqlite.Syncer.
 type DBSyncAPI struct {
 	a *api

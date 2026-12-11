@@ -39,6 +39,26 @@ const (
 	maxDecodedBytes       = 1 << 30  // sanity cap when decompressing
 )
 
+// SetSnapshotLimits overrides the 20 MB Bot API download cap. The MTProto
+// transport has no 20 MB limit (files up to 2 GB), so a deployment that
+// speaks MTProto can raise these to match. Pass 0 to keep the default 19 MB.
+var (
+	// effectiveMaxSnapshotBytes is what flush() checks; overridden by
+	// SetSnapshotLimits at boot.
+	effectiveMaxSnapshotBytes = maxSnapshotBytes
+	effectiveWarnBytes        = warnSnapshotBytes
+)
+
+// SetSnapshotLimits raises the SQLite snapshot size cap. Pass 0 to keep the
+// default 19 MB Bot API limit; pass a larger value when the transport is MTProto.
+func SetSnapshotLimits(maxBytes int) {
+	if maxBytes > 0 && maxBytes > effectiveMaxSnapshotBytes {
+		effectiveMaxSnapshotBytes = maxBytes
+		// Warn threshold stays 75 % of max to give a loud heads-up before hitting it.
+		effectiveWarnBytes = maxBytes * 3 / 4
+	}
+}
+
 // ErrNoSnapshot means the storage chat holds no snapshot at all (first
 // install). Any other restore error means one exists but could not be used —
 // which must never be mistaken for a first install.
@@ -223,16 +243,16 @@ func (s *Syncer) flush(force bool) {
 		filename += ".gz"
 		caption += ";enc=gzip"
 	}
-	if len(payload) > maxSnapshotBytes {
+	if len(payload) > effectiveMaxSnapshotBytes {
 		// Uploadable, but the Bot API could never download it again, so a
 		// restart would start empty. Do not pretend this is a backup.
-		log.Error().Int("bytes", len(payload)).Int("limit", maxSnapshotBytes).
+		log.Error().Int("bytes", len(payload)).Int("limit", effectiveMaxSnapshotBytes).
 			Msg("sqlite sync: snapshot is too large to ever restore through the Bot API; NOT uploading. Prune chats/skills or split storage")
 		return
 	}
-	if len(payload) > warnSnapshotBytes {
-		log.Warn().Int("bytes", len(payload)).Int("limit", maxSnapshotBytes).
-			Msg("sqlite sync: snapshot is approaching the 20 MB Bot API download limit")
+	if len(payload) > effectiveWarnBytes {
+		log.Warn().Int("bytes", len(payload)).Int("limit", effectiveMaxSnapshotBytes).
+			Msg("sqlite sync: snapshot is approaching the download limit")
 	}
 	msgID, fileID, err := s.api.SendDocument(ctx, s.chatID, filename, payload, caption)
 	if err != nil {
