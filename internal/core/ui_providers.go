@@ -128,6 +128,7 @@ func (e *Engine) uiProviderDetail(ctx context.Context, msg channel.Message, id s
 	}
 	rows = append(rows,
 		[]channel.Button{{Text: "➕ Add Model", CallbackData: "ui:mdladd:" + id}},
+		[]channel.Button{{Text: "📥 Fetch Models", CallbackData: "ui:mdlfetch:" + id}},
 		[]channel.Button{{Text: "⬅ Providers", CallbackData: "ui:providers:0"}},
 	)
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: rows})

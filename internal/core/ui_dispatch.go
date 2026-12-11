@@ -375,6 +375,7 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 		e.uiStartAddProvider(ctx, msg)
 	case "prv":
 		if len(parts) >= 3 {
+			e.ui.clear()
 			e.uiProviderDetail(ctx, msg, parts[2], 0)
 		}
 	case "prvpage":
@@ -411,6 +412,14 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 	case "mdl":
 		if len(parts) >= 3 {
 			e.uiModelDetail(ctx, msg, parts[2])
+		}
+	case "mdlfetch":
+		if len(parts) >= 3 {
+			e.uiFetchModels(ctx, msg, parts[2])
+		}
+	case "fm":
+		if len(parts) >= 4 {
+			e.uiFetchAction(ctx, msg, parts[2], parts[3])
 		}
 	case "mdladd":
 		if len(parts) >= 3 {
@@ -593,6 +602,11 @@ func (e *Engine) toggleModelCap(ctx context.Context, msg channel.Message, id, wh
 
 func (e *Engine) handleWizardInput(ctx context.Context, msg channel.Message, w *uiWizard, text string) bool {
 	text = strings.TrimSpace(text)
+	if w.Kind == "fetch_models" && w.Fetch != nil && text != "" {
+		w.Fetch.Query, w.Fetch.Page = truncRunes(text, 60), 0
+		e.uiFetchRender(ctx, msg, w)
+		return true
+	}
 	// Empty text: only claim the message for text-entry wizards. Import (and
 	// similar attachment wizards) must not swallow document-only updates.
 	if text == "" {

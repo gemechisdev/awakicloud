@@ -12,10 +12,11 @@ type uiWizard struct {
 	Draft      map[string]string
 	Page       int
 	// Selection state for export/import (category keys and optional item names).
-	SelectedCats map[string]bool
+	SelectedCats  map[string]bool
 	SelectedItems map[string]map[string]bool // cat → name → selected
-	Overwrite    bool
-	PendingData  []byte // import archive held until confirm
+	Overwrite     bool
+	PendingData   []byte // import archive held until confirm
+	Fetch         *fetchSession
 }
 
 type uiState struct {
@@ -60,6 +61,9 @@ func (s *uiState) get() *uiWizard {
 	}
 	if s.wizard.PendingData != nil {
 		cp.PendingData = append([]byte(nil), s.wizard.PendingData...)
+	}
+	if s.wizard.Fetch != nil {
+		cp.Fetch = s.wizard.Fetch.clone()
 	}
 	return &cp
 }
