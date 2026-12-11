@@ -11,7 +11,6 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
-
 // richHTMLFromMarkdown converts markdown to Telegram Rich HTML with structural
 // tags (<p>, <br/>, lists). Prefer this over native markdown for multi-line text.
 func richHTMLFromMarkdown(md string) string {
@@ -55,7 +54,6 @@ func (c *Channel) sendRichPreferHTML(ctx context.Context, chatID int64, text str
 	}
 	return false
 }
-
 
 func (c *Channel) send(ctx context.Context, chatID int64, markdownText string) {
 	if c.sendRichPreferHTML(ctx, chatID, markdownText) {

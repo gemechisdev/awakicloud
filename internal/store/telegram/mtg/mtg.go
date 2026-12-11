@@ -32,8 +32,10 @@ import (
 	"encoding/hex"
 	"fmt"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/gotd/td/fileid"
 	"github.com/gotd/td/session"
 	"github.com/gotd/td/telegram"
 	"github.com/gotd/td/telegram/uploader"
@@ -45,6 +47,9 @@ import (
 type MTAPI interface {
 	SendDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) (msgID int, fileID string, err error)
 	DownloadFile(ctx context.Context, fileID string) ([]byte, error)
+	DownloadBotFileID(ctx context.Context, fileID string) ([]byte, error)
+	SendDocumentToChat(ctx context.Context, chatID int64, filename string, data []byte, caption string) error
+	RememberPeer(chatID, accessHash int64)
 	DeleteMessage(ctx context.Context, chatID int64, messageID int) error
 	PinMessage(ctx context.Context, chatID int64, messageID int) error
 	GetChatPinnedFile(ctx context.Context, chatID int64) (caption, fileID string, msgID int, err error)
@@ -53,9 +58,10 @@ type MTAPI interface {
 
 // Service is a running MTProto bot session.
 type Service struct {
-	client *telegram.Client
-	api    *tg.Client
-	up     *uploader.Uploader
+	client    *telegram.Client
+	api       *tg.Client
+	up        *uploader.Uploader
+	peerCache *peerLRU
 }
 
 // Run starts the MTProto connection, authorizes the bot (inputUserBot — no
@@ -70,9 +76,11 @@ func Run(ctx context.Context, token string, apiID int, apiHash, sessionPath stri
 		storage = &session.StorageMemory{}
 	}
 
+	var svcOut *Service
 	client := telegram.NewClient(apiID, apiHash, telegram.Options{
 		SessionStorage: storage,
 		AllowCDN:       true,
+		UpdateHandler:  &updateCatcher{svcRef: &svcOut},
 	})
 
 	return client.Run(ctx, func(ctx context.Context) error {
@@ -80,7 +88,7 @@ func Run(ctx context.Context, token string, apiID int, apiHash, sessionPath stri
 			return fmt.Errorf("mtg: bot authorization: %w", err)
 		}
 		log.Info().Msg("mtg: MTProto bot session ready (inputUserBot, no user account)")
-		return fn(ctx, &Service{client: client, api: client.API(), up: uploader.NewUploader(client.API())})
+		return fn(ctx, &Service{client: client, api: client.API(), up: uploader.NewUploader(client.API()), peerCache: newPeerLRU(256)})
 	})
 }
 
@@ -147,6 +155,122 @@ func (s *Service) DownloadFile(ctx context.Context, fileID string) ([]byte, erro
 		return nil, fmt.Errorf("mtg download: %w", err)
 	}
 	return buf.Bytes(), nil
+}
+
+// DownloadBotFileID downloads a file by a legacy HTTP Bot API file_id —
+// the kind that arrives in chat updates from users (documents, photos,
+// videos, audio…). The file_id is decoded LOCALLY (TDLib codec via
+// gotd/td/fileid) into an MTProto location, so no getFile round-trip and
+// no 20 MB limit applies: user files of any size MTProto supports (2 GB)
+// can now be fetched.
+//
+// This is the bridge that makes the whole user-file path big-file capable
+// without moving chat updates themselves to MTProto.
+func (s *Service) DownloadBotFileID(ctx context.Context, fileID string) ([]byte, error) {
+	f, err := fileid.DecodeFileID(fileID)
+	if err != nil {
+		return nil, fmt.Errorf("mtg: decode bot file id: %w", err)
+	}
+	loc, ok := f.AsInputFileLocation()
+	if !ok {
+		return nil, fmt.Errorf("mtg: bot file id %q has no downloadable location", fileID)
+	}
+
+	var buf bytes.Buffer
+	_, err = s.client.Download(loc).WithThreads(4).Stream(ctx, &buf)
+	if err != nil {
+		return nil, fmt.Errorf("mtg download (bot id): %w", err)
+	}
+	return buf.Bytes(), nil
+}
+
+// CanDownloadBotFileID reports whether fileID is decodable as a Bot API
+// file id (i.e. whether DownloadBotFileID has a chance of working). Used
+// by callers to pick the transport without a round trip.
+func CanDownloadBotFileID(fileID string) bool {
+	_, err := fileid.DecodeFileID(fileID)
+	return err == nil
+}
+
+// SendDocumentToChat sends a document to an arbitrary chat (e.g. the
+// owner's DM) — used for >50 MB sends that the Bot API rejects. It needs
+// the peer's access_hash, which bots receive in incoming updates; the
+// channel's update handler records it via RememberPeer, and this method
+// uses the cached hash. If the peer is unknown, an explanatory error is
+// returned (the caller surfaces it to the user).
+func (s *Service) SendDocumentToChat(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
+	peer, ok := s.peerCache.get(chatID)
+	if !ok {
+		return fmt.Errorf("mtg: no MTProto access hash cached for chat %d yet (it is learned when the chat sends its first message after MTProto is enabled); sending files >50 MB to this chat is not possible right now", chatID)
+	}
+
+	uploadCtx, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+
+	f, err := s.up.Upload(uploadCtx, uploader.NewUpload(filename, bytes.NewReader(data), int64(len(data))))
+	if err != nil {
+		return fmt.Errorf("mtg upload: %w", err)
+	}
+
+	media := &tg.InputMediaUploadedDocument{
+		File:     f,
+		MimeType: mimeFor(filename),
+		Attributes: []tg.DocumentAttributeClass{
+			&tg.DocumentAttributeFilename{FileName: filename},
+		},
+	}
+
+	_, err = s.api.MessagesSendMedia(ctx, &tg.MessagesSendMediaRequest{
+		Peer:     peer,
+		Media:    media,
+		Message:  caption,
+		RandomID: time.Now().UnixNano(),
+	})
+	if err != nil {
+		return fmt.Errorf("mtg send to chat: %w", err)
+	}
+	return nil
+}
+
+// RememberPeer caches the InputPeer for a chat from an incoming update, so
+// SendDocumentToChat can target it later. Call from the channel's update
+// path for every incoming private chat.
+func (s *Service) RememberPeer(chatID int64, accessHash int64) {
+	s.peerCache.put(chatID, &tg.InputPeerUser{UserID: chatID, AccessHash: accessHash})
+}
+
+// peerLRU is a tiny bounded cache of chatID → InputPeerClass.
+type peerLRU struct {
+	mu      sync.Mutex
+	max     int
+	entries map[int64]tg.InputPeerClass
+	order   []int64
+}
+
+func newPeerLRU(max int) *peerLRU {
+	return &peerLRU{max: max, entries: map[int64]tg.InputPeerClass{}}
+}
+
+func (p *peerLRU) put(chatID int64, peer tg.InputPeerClass) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.entries[chatID]; !ok && len(p.order) >= p.max {
+		// Evict oldest.
+		oldest := p.order[0]
+		p.order = p.order[1:]
+		delete(p.entries, oldest)
+	}
+	if _, ok := p.entries[chatID]; !ok {
+		p.order = append(p.order, chatID)
+	}
+	p.entries[chatID] = peer
+}
+
+func (p *peerLRU) get(chatID int64) (tg.InputPeerClass, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	peer, ok := p.entries[chatID]
+	return peer, ok
 }
 
 func (s *Service) DeleteMessage(ctx context.Context, chatID int64, messageID int) error {
@@ -306,6 +430,38 @@ func docFromToken(fileID string) (*tg.Document, error) {
 }
 
 // ---- misc helpers ----
+
+// updateCatcher is a minimal telegram.UpdateHandler that records user peers
+// from every incoming update so SendDocumentToChat can target those chats
+// later (bots learn a user's access_hash only from raw updates).
+type updateCatcher struct {
+	svcRef *(*Service)
+}
+
+// Handle implements telegram.UpdateHandler.
+func (u *updateCatcher) Handle(ctx context.Context, updates tg.UpdatesClass) error {
+	if u.svcRef == nil || *u.svcRef == nil {
+		// Not ready yet; nothing to cache into.
+		return nil
+	}
+	svc := *u.svcRef
+
+	var users []tg.UserClass
+	switch v := updates.(type) {
+	case *tg.Updates:
+		users = v.Users
+	case *tg.UpdatesCombined:
+		users = v.Users
+	default:
+		return nil
+	}
+	for _, uc := range users {
+		if user, ok := uc.(*tg.User); ok && !user.Bot {
+			svc.RememberPeer(user.ID, user.AccessHash)
+		}
+	}
+	return nil
+}
 
 // firstMsg returns the first *tg.Message in a list of message classes.
 func firstMsg(list []tg.MessageClass) *tg.Message {

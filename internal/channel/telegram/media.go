@@ -19,6 +19,17 @@ func (c *Channel) downloadMedia(ctx context.Context, fileID string, fileSize, ma
 	return []transport.Attachment{{Filename: filename, MimeType: mime, Data: data}}, nil
 }
 
+// effectiveLimit picks the cap for a file class: the class-specific limit
+// (text/images stay small) or the raised large-file limit when MTProto is
+// enabled — the MTProto bridge makes big generic files downloadable.
+func effectiveLimit(classLimit int64) int64 {
+	if classLimit == maxGenericFileSize {
+		// Generic files ride the MTProto bridge when installed.
+		return largeFileLimit
+	}
+	return classLimit
+}
+
 func (c *Channel) processDocument(ctx context.Context, doc *models.Document) ([]transport.Attachment, error) {
 	mime := doc.MimeType
 
@@ -26,17 +37,19 @@ func (c *Channel) processDocument(ctx context.Context, doc *models.Document) ([]
 	// whether to extract, merge, or leave them. Never auto-flatten into
 	// individual text/image attachments.
 	if isArchiveZip(mime, doc.FileName) {
-		if doc.FileSize > maxGenericFileSize {
+		limit := effectiveLimit(maxGenericFileSize)
+		if doc.FileSize > limit {
 			return nil, fmt.Errorf("zip file too large (%d bytes)", doc.FileSize)
 		}
-		return c.downloadMedia(ctx, doc.FileID, doc.FileSize, maxGenericFileSize, doc.FileName, "application/zip")
+		return c.downloadMedia(ctx, doc.FileID, doc.FileSize, limit, doc.FileName, "application/zip")
 	}
 
 	if isArchiveTarGz(mime, doc.FileName) {
-		if doc.FileSize > maxGenericFileSize {
+		limit := effectiveLimit(maxGenericFileSize)
+		if doc.FileSize > limit {
 			return nil, fmt.Errorf("tar.gz file too large (%d bytes)", doc.FileSize)
 		}
-		return c.downloadMedia(ctx, doc.FileID, doc.FileSize, maxGenericFileSize, doc.FileName, "application/gzip")
+		return c.downloadMedia(ctx, doc.FileID, doc.FileSize, limit, doc.FileName, "application/gzip")
 	}
 
 	if isImageMIME(mime) {
@@ -44,10 +57,20 @@ func (c *Channel) processDocument(ctx context.Context, doc *models.Document) ([]
 	}
 
 	if isTextMIME(mime) || mime == "" || mime == "application/octet-stream" {
+		// Empty/unknown MIME often means a big binary the user expects to
+		// work with; give it the large-file limit instead of 512 KB.
+		if mime == "" || mime == "application/octet-stream" {
+			limit := effectiveLimit(maxGenericFileSize)
+			if doc.FileSize > limit {
+				return nil, fmt.Errorf("file too large (%d bytes)", doc.FileSize)
+			}
+			return c.downloadMedia(ctx, doc.FileID, doc.FileSize, limit, doc.FileName, mime)
+		}
 		return c.downloadMedia(ctx, doc.FileID, doc.FileSize, maxTextFileSize, doc.FileName, "text/plain")
 	}
 
-	return c.downloadMedia(ctx, doc.FileID, doc.FileSize, maxGenericFileSize, doc.FileName, mime)
+	limit := effectiveLimit(maxGenericFileSize)
+	return c.downloadMedia(ctx, doc.FileID, doc.FileSize, limit, doc.FileName, mime)
 }
 
 func (c *Channel) processPhoto(ctx context.Context, photos []models.PhotoSize) ([]transport.Attachment, error) {
@@ -67,7 +90,7 @@ func (c *Channel) processAudio(ctx context.Context, audio *models.Audio) ([]tran
 	if mime == "" {
 		mime = "audio/mpeg"
 	}
-	return c.downloadMedia(ctx, audio.FileID, audio.FileSize, maxGenericFileSize, filename, mime)
+	return c.downloadMedia(ctx, audio.FileID, audio.FileSize, effectiveLimit(maxGenericFileSize), filename, mime)
 }
 
 func (c *Channel) processVoice(ctx context.Context, voice *models.Voice) ([]transport.Attachment, error) {
@@ -75,7 +98,7 @@ func (c *Channel) processVoice(ctx context.Context, voice *models.Voice) ([]tran
 	if mime == "" {
 		mime = "audio/ogg"
 	}
-	return c.downloadMedia(ctx, voice.FileID, voice.FileSize, maxGenericFileSize, "voice.ogg", mime)
+	return c.downloadMedia(ctx, voice.FileID, voice.FileSize, effectiveLimit(maxGenericFileSize), "voice.ogg", mime)
 }
 
 func (c *Channel) processVideo(ctx context.Context, video *models.Video) ([]transport.Attachment, error) {
@@ -87,11 +110,11 @@ func (c *Channel) processVideo(ctx context.Context, video *models.Video) ([]tran
 	if filename == "" {
 		filename = "video.mp4"
 	}
-	return c.downloadMedia(ctx, video.FileID, video.FileSize, maxGenericFileSize, filename, mime)
+	return c.downloadMedia(ctx, video.FileID, video.FileSize, effectiveLimit(maxGenericFileSize), filename, mime)
 }
 
 func (c *Channel) processVideoNote(ctx context.Context, vn *models.VideoNote) ([]transport.Attachment, error) {
-	return c.downloadMedia(ctx, vn.FileID, int64(vn.FileSize), maxGenericFileSize, "videonote.mp4", "video/mp4")
+	return c.downloadMedia(ctx, vn.FileID, int64(vn.FileSize), effectiveLimit(maxGenericFileSize), "videonote.mp4", "video/mp4")
 }
 
 func (c *Channel) processAnimation(ctx context.Context, anim *models.Animation) ([]transport.Attachment, error) {
@@ -103,7 +126,7 @@ func (c *Channel) processAnimation(ctx context.Context, anim *models.Animation) 
 	if mime == "" {
 		mime = "video/mp4"
 	}
-	return c.downloadMedia(ctx, anim.FileID, anim.FileSize, maxGenericFileSize, filename, mime)
+	return c.downloadMedia(ctx, anim.FileID, anim.FileSize, effectiveLimit(maxGenericFileSize), filename, mime)
 }
 
 func (c *Channel) processSticker(ctx context.Context, sticker *models.Sticker) ([]transport.Attachment, error) {

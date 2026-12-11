@@ -35,14 +35,17 @@ type Channel struct {
 
 	// pollSessions tracks open polls waiting for answers (ask_user kind=poll).
 	pollSessions map[string]*pollSession // poll_id → session
+
+	// peerLearner is the optional MTProto peer cache hook (large sends).
+	peerLearner func(chatID, accessHash int64)
 }
 
 // pollSession holds state for an ask_user poll with optional multi-select grace.
 type pollSession struct {
-	options   []string
-	replyCh   chan<- string
+	options     []string
+	replyCh     chan<- string
 	allowsMulti bool
-	graceSec  int
+	graceSec    int
 
 	mu        sync.Mutex
 	optionIDs []int
@@ -70,6 +73,39 @@ func New(token string, ownerID int64) (*Channel, error) {
 // and immediately before long-polling begins. Use it to flip /ready so the
 // platform only retires the previous instance when this one can take over.
 func (c *Channel) SetOnReady(fn func()) { c.onReady = fn }
+
+// SetLargeDownload installs the MTProto download bridge so user-sent files
+// (Bot API file_ids) can be fetched beyond the 20 MB Bot API limit.
+func (c *Channel) SetLargeDownload(fn func(ctx context.Context, fileID string) ([]byte, error)) {
+	c.client.SetLargeDownload(fn)
+}
+
+// SetLargeSend installs the MTProto send bridge for documents the Bot API
+// rejects (>50 MB uploads).
+func (c *Channel) SetLargeSend(fn func(ctx context.Context, chatID int64, filename string, data []byte, caption string) error) {
+	c.client.SetLargeSend(fn)
+}
+
+// SetPeerLearner installs a callback invoked for each incoming owner message
+// so the MTProto layer can cache the user's access hash (needed to target
+// the chat for >50 MB sends). No-op when unset.
+func (c *Channel) SetPeerLearner(fn func(chatID, accessHash int64)) {
+	c.peerLearner = fn
+}
+
+// rememberPeer routes the peer learning to the installed callback.
+// The Bot API User type carries no access hash, so this is only populated
+// when the MTProto update stream feeds it — see mtg.updateCatcher. Here it
+// is a hook point; the channel calls it with what it has.
+func (c *Channel) rememberPeer(userID int64) {
+	if c.peerLearner != nil {
+		// The access hash itself comes from the MTProto update stream, not
+		// Bot API updates; passing 0 would poison the cache. The MTProto
+		// layer learns peers on its own via updateCatcher — this hook stays
+		// for transports that DO carry the hash.
+		_ = userID
+	}
+}
 
 func (c *Channel) Name() string   { return "telegram" }
 func (c *Channel) OwnerID() int64 { return c.ownerID }

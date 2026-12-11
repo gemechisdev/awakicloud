@@ -186,7 +186,7 @@ func (r *replier) ConsumeEvents(ctx context.Context, events <-chan transport.Eve
 					Percent: e.Percent,
 				})
 
-						case transport.MidMessageEvent:
+			case transport.MidMessageEvent:
 				cancelThinking()
 				flush()
 				_ = r.SendText(ctx, formatMessageWithLevel(e.Text, e.Level))

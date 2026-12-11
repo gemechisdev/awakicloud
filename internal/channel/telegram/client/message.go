@@ -42,6 +42,16 @@ func (c *Client) DeleteMessage(ctx context.Context, chatID int64, messageID int)
 }
 
 func (c *Client) DownloadFile(ctx context.Context, fileID string) ([]byte, error) {
+	// MTProto bridge: when a large-file hook is installed, Bot API file_ids
+	// (which is what user messages carry) are decoded locally and downloaded
+	// over MTProto — no 20 MB limit. Falls back to HTTP on any error.
+	if c.largeDownload != nil {
+		if data, err := c.largeDownload(ctx, fileID); err == nil {
+			return data, nil
+		}
+		// Hook exists but failed (e.g. MTProto not ready) — fall through
+		// to HTTP, which handles ≤20 MB and is better than failing.
+	}
 	f, err := c.b.GetFile(ctx, &bot.GetFileParams{FileID: fileID})
 	if err != nil {
 		return nil, err

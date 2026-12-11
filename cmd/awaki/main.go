@@ -48,6 +48,11 @@ var dbSyncer *sqlstore.Syncer
 // HTTP for the rest). Set by buildStore, read by buildEngine.
 var storageAPI sqlstore.TGAPI
 
+// mtMgr is the process-lifetime MTProto connection manager. Created by
+// buildStore when the transport is enabled; shared by storage and the
+// channel's large-file bridges. Nil when MTProto is off.
+var mtMgr *mtg.Manager
+
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
@@ -80,6 +85,34 @@ func main() {
 	if err != nil {
 		notifyOwnerAndBlock(ch, err)
 		return
+	}
+
+	// MTProto bridges: when enabled, user-sent files download over MTProto
+	// (no 20 MB limit) and >50 MB uploads to the owner ride MTProto too.
+	// mtMgr was created and started inside buildStore (shared connection).
+	if mtMgr != nil {
+		if tg, ok := ch.(interface {
+			SetLargeDownload(func(ctx context.Context, fileID string) ([]byte, error))
+			SetLargeSend(func(ctx context.Context, chatID int64, filename string, data []byte, caption string) error)
+		}); ok {
+			tg.SetLargeDownload(func(ctx context.Context, fileID string) ([]byte, error) {
+				svc, err := mtMgr.API(ctx)
+				if err != nil {
+					return nil, err
+				}
+				return svc.DownloadBotFileID(ctx, fileID)
+			})
+			tg.SetLargeSend(func(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
+				svc, err := mtMgr.API(ctx)
+				if err != nil {
+					return err
+				}
+				return svc.SendDocumentToChat(ctx, chatID, filename, data, caption)
+			})
+			log.Info().Msg("mtg: channel large-file bridges installed (download + send)")
+		}
+		// Raise the channel's incoming-file cap to match the storage caps.
+		telegram.SetLargeFileLimit(cfg.MTProtoCap)
 	}
 
 	// Wire DB syncer's onSuccess callback to also trigger project zip sync,
@@ -495,7 +528,6 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 	//   3) else create a fresh database (first install)
 	if cfg.Telegram.StorageID != 0 && cfg.Telegram.Token != "" {
 		var err error
-		var mtMgr *mtg.Manager
 		if cfg.Telegram.MTProtoEnabled {
 			log.Info().Msg("mtg: MTProto bot transport enabled (AWAKI_TG_TRANSPORT=mtproto)")
 			if cfg.Telegram.APIID == 0 || cfg.Telegram.APIHash == "" {
@@ -508,12 +540,14 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 			log.Info().Int64("cap_mb", cfg.MTProtoCap>>20).Msg("mtg: storage size caps raised for MTProto transport")
 
 			// Start the process-lifetime MTProto connection now so it is warm
-			// by the time the first download happens. Non-blocking.
+			// by the time the first download happens. Non-blocking. Shared
+			// with the channel's large-file bridges (set as mtMgr).
 			mtMgr = mtg.NewManager(cfg.Telegram.Token, cfg.Telegram.APIID, cfg.Telegram.APIHash,
 				filepath.Join(cfg.DataDir, "mtg.session"))
 			mtMgr.Start(ctx)
 		}
-		api, err := tgstore.NewDBSyncAPI(cfg.Telegram.Token)
+		var api sqlstore.TGAPI
+		api, err = tgstore.NewDBSyncAPI(cfg.Telegram.Token)
 		if err != nil {
 			return nil, fmt.Errorf("telegram db sync api: %w", err)
 		}

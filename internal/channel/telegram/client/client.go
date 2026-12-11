@@ -22,6 +22,37 @@ type Client struct {
 	b     *bot.Bot
 	token string
 	http  *http.Client
+
+	// largeDownload, when set, is tried FIRST for every file download. It is
+	// the MTProto bridge (mtg.Hybrid.DownloadBotFileID): Bot API file_ids are
+	// decoded locally and fetched without the 20 MB limit. On error the HTTP
+	// path below is used as fallback.
+	largeDownload func(ctx context.Context, fileID string) ([]byte, error)
+
+	// largeSend sends documents beyond the Bot API 50 MB upload cap over
+	// MTProto (up to 2 GB). Optional; nil means large sends error out.
+	largeSend func(ctx context.Context, chatID int64, filename string, data []byte, caption string) error
+}
+
+// SetLargeDownload installs the MTProto download bridge.
+func (c *Client) SetLargeDownload(fn func(ctx context.Context, fileID string) ([]byte, error)) {
+	c.largeDownload = fn
+}
+
+// SetLargeSend installs the MTProto send bridge for >50 MB documents.
+func (c *Client) SetLargeSend(fn func(ctx context.Context, chatID int64, filename string, data []byte, caption string) error) {
+	c.largeSend = fn
+}
+
+// HasLargeSend reports whether the MTProto send bridge is installed.
+func (c *Client) HasLargeSend() bool { return c.largeSend != nil }
+
+// SendLargeDocument sends via the MTProto bridge (for >50 MB uploads).
+func (c *Client) SendLargeDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
+	if c.largeSend == nil {
+		return fmt.Errorf("no large-send bridge installed")
+	}
+	return c.largeSend(ctx, chatID, filename, data, caption)
 }
 
 func New(token string, handler UpdateHandler) (*Client, error) {

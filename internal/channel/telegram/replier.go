@@ -54,6 +54,18 @@ func (r *replier) SendFile(ctx context.Context, path, caption string) error {
 	if err != nil {
 		return fmt.Errorf("read file: %w", err)
 	}
+	if len(data) == 0 {
+		return fmt.Errorf("file is empty: %s", path)
+	}
+
+	// Large files: the Bot API caps uploads at 50 MB. When the MTProto
+	// bridge is installed, bigger documents ride MTProto (2 GB).
+	if len(data) > botUploadLimit {
+		if r.ch.client.HasLargeSend() {
+			return r.ch.client.SendLargeDocument(ctx, r.chatID, filepath.Base(path), data, caption)
+		}
+		return fmt.Errorf("file too large for Bot API upload (%d bytes > 50 MB); enable AWAKI_TG_TRANSPORT=mtproto", len(data))
+	}
 
 	lower := strings.ToLower(path)
 	upload := &models.InputFileUpload{Filename: filepath.Base(path), Data: bytes.NewReader(data)}

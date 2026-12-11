@@ -12,6 +12,9 @@ import (
 type MTAPI interface {
 	SendDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) (msgID int, fileID string, err error)
 	DownloadFile(ctx context.Context, fileID string) ([]byte, error)
+	DownloadBotFileID(ctx context.Context, fileID string) ([]byte, error)
+	SendDocumentToChat(ctx context.Context, chatID int64, filename string, data []byte, caption string) error
+	RememberPeer(chatID, accessHash int64)
 	DeleteMessage(ctx context.Context, chatID int64, messageID int) error
 	PinMessage(ctx context.Context, chatID int64, messageID int) error
 	GetChatPinnedFile(ctx context.Context, chatID int64) (caption, fileID string, msgID int, err error)
@@ -34,6 +37,13 @@ func (s *Service) SendDocument(ctx context.Context, chatID int64, filename strin
 func (s *Service) DownloadFile(ctx context.Context, fileID string) ([]byte, error) {
 	return nil, fmt.Errorf("mtg: MTProto not included in this build")
 }
+func (s *Service) DownloadBotFileID(ctx context.Context, fileID string) ([]byte, error) {
+	return nil, fmt.Errorf("mtg: MTProto not included in this build")
+}
+func (s *Service) SendDocumentToChat(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
+	return fmt.Errorf("mtg: MTProto not included in this build")
+}
+func (s *Service) RememberPeer(chatID, accessHash int64) {}
 func (s *Service) DeleteMessage(ctx context.Context, chatID int64, messageID int) error {
 	return fmt.Errorf("mtg: MTProto not included in this build")
 }

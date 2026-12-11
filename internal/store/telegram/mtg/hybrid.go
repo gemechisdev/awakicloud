@@ -22,14 +22,19 @@ type Hybrid struct {
 }
 
 // HTTPClient is the subset of the HTTP storage API the Hybrid needs.
-// *telegram.DBSyncAPI satisfies it.
+// *telegram.DBSyncAPI satisfies it (DeleteMessage arrives via the optional
+// messageDeleter interface below).
 type HTTPClient interface {
 	SendDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) (int, string, error)
 	DownloadFile(ctx context.Context, fileID string) ([]byte, error)
-	DeleteMessage(ctx context.Context, chatID int64, messageID int) error
 	PinMessage(ctx context.Context, chatID int64, messageID int) error
 	GetChatPinnedFile(ctx context.Context, chatID int64) (caption, fileID string, msgID int, err error)
 	SendOrEditText(ctx context.Context, chatID int64, text string, editMsgID int) (int, error)
+}
+
+// messageDeleter is implemented by HTTP clients that can delete messages.
+type messageDeleter interface {
+	DeleteMessage(ctx context.Context, chatID int64, messageID int) error
 }
 
 // NewHybrid combines the HTTP client (small/legacy files) with the MTProto
@@ -60,6 +65,21 @@ func (h *Hybrid) DownloadFile(ctx context.Context, fileID string) ([]byte, error
 	return h.http.DownloadFile(ctx, fileID)
 }
 
+// DownloadBotFileID downloads a file by a Bot API file_id (the kind that
+// arrives in user messages). When the MTProto manager is available it
+// decodes the file id locally and downloads over MTProto — no 20 MB limit.
+// Falls back to HTTP when MTProto is off or the id is not decodable.
+func (h *Hybrid) DownloadBotFileID(ctx context.Context, fileID string) ([]byte, error) {
+	if h.mgr != nil && CanDownloadBotFileID(fileID) {
+		if svc, err := h.mgr.API(ctx); err == nil {
+			return svc.DownloadBotFileID(ctx, fileID)
+		}
+		// MTProto not ready/unavailable — fall through to HTTP, which
+		// handles ≤20 MB and is better than failing outright.
+	}
+	return h.http.DownloadFile(ctx, fileID)
+}
+
 // SendDocument uploads via MTProto when available (so the file comes back
 // with an mtg token and can be downloaded at any size), else HTTP.
 func (h *Hybrid) SendDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) (int, string, error) {
@@ -81,13 +101,40 @@ func (h *Hybrid) SendDocument(ctx context.Context, chatID int64, filename string
 	return h.http.SendDocument(ctx, chatID, filename, data, caption)
 }
 
+// RememberPeer caches an MTProto peer (from an incoming update) so large
+// sends can target that chat later. No-op without MTProto.
+func (h *Hybrid) RememberPeer(chatID, accessHash int64) {
+	if h.mgr == nil {
+		return
+	}
+	if svc, err := h.mgr.API(context.Background()); err == nil {
+		svc.RememberPeer(chatID, accessHash)
+	}
+}
+
+// SendLargeDocument sends a document over MTProto when it exceeds the Bot
+// API 50 MB upload cap.
+func (h *Hybrid) SendLargeDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) error {
+	if h.mgr == nil {
+		return fmt.Errorf("mtproto transport not enabled; cannot send files >50 MB")
+	}
+	svc, err := h.mgr.API(ctx)
+	if err != nil {
+		return err
+	}
+	return svc.SendDocumentToChat(ctx, chatID, filename, data, caption)
+}
+
 // The remaining operations are transport-agnostic (no file bytes): keep them
 // on the HTTP client, which has always handled them fine. Pinning semantics
 // differ slightly between the two, and the HTTP client's behavior is what
 // the syncer's manifest recovery logic expects.
 
 func (h *Hybrid) DeleteMessage(ctx context.Context, chatID int64, messageID int) error {
-	return h.http.DeleteMessage(ctx, chatID, messageID)
+	if md, ok := h.http.(messageDeleter); ok {
+		return md.DeleteMessage(ctx, chatID, messageID)
+	}
+	return nil
 }
 
 func (h *Hybrid) PinMessage(ctx context.Context, chatID int64, messageID int) error {

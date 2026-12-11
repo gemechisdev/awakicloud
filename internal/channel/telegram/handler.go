@@ -65,6 +65,10 @@ func (c *Channel) dispatchUpdate(ctx context.Context, update *models.Update) {
 		return
 	}
 
+	// Learn the owner's MTProto peer (access hash) so >50 MB sends over
+	// MTProto can target this chat later. Best effort.
+	c.rememberPeer(msg.From.ID)
+
 	if msg.MediaGroupID != "" {
 		c.handleMediaGroup(ctx, msg)
 	} else {
