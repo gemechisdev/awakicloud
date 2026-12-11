@@ -53,14 +53,31 @@ func isMTToken(fileID string) bool {
 	return err == nil
 }
 
+// sizeThreshold is the payload size above which SendDocument uses MTProto.
+// Below it, HTTP is preferred: the file comes back with a Bot API file_id,
+// which the pinned-manifest recovery path (HTTP getChat) can read directly.
+// Above it, HTTP uploads would be unrecoverable (>20 MB download limit),
+// so MTProto is the only correct transport.
+const sizeThreshold = 19 << 20
+
 // DownloadFile fetches by id, choosing the transport automatically.
+//   - mtg tokens (32 hex) → MTProto
+//   - Bot API file_ids → MTProto when decodable (removes the 20 MB wall for
+//     any legacy id, e.g. a large file uploaded before MTProto was enabled
+//     or referenced through the HTTP pinned-message path), HTTP otherwise.
 func (h *Hybrid) DownloadFile(ctx context.Context, fileID string) ([]byte, error) {
-	if h.mgr != nil && isMTToken(fileID) {
+	if h.mgr != nil {
 		svc, err := h.mgr.API(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("mtg hybrid: mtproto unavailable: %w", err)
+		if err == nil {
+			if isMTToken(fileID) {
+				return svc.DownloadFile(ctx, fileID)
+			}
+			if CanDownloadBotFileID(fileID) {
+				return svc.DownloadBotFileID(ctx, fileID)
+			}
 		}
-		return svc.DownloadFile(ctx, fileID)
+		// MTProto unavailable: fall through to HTTP for anything small
+		// enough, and let >20 MB fail loudly rather than silently.
 	}
 	return h.http.DownloadFile(ctx, fileID)
 }
@@ -71,32 +88,32 @@ func (h *Hybrid) DownloadFile(ctx context.Context, fileID string) ([]byte, error
 // Falls back to HTTP when MTProto is off or the id is not decodable.
 func (h *Hybrid) DownloadBotFileID(ctx context.Context, fileID string) ([]byte, error) {
 	if h.mgr != nil && CanDownloadBotFileID(fileID) {
-		if svc, err := h.mgr.API(ctx); err == nil {
-			return svc.DownloadBotFileID(ctx, fileID)
+		svc, err := h.mgr.API(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("mtg hybrid: mtproto unavailable for bot file id download: %w", err)
 		}
-		// MTProto not ready/unavailable — fall through to HTTP, which
-		// handles ≤20 MB and is better than failing outright.
+		return svc.DownloadBotFileID(ctx, fileID)
 	}
+	// Not decodable as a Bot API file id, or MTProto disabled entirely —
+	// let the HTTP client handle it (≤20 MB, as before).
 	return h.http.DownloadFile(ctx, fileID)
 }
 
-// SendDocument uploads via MTProto when available (so the file comes back
-// with an mtg token and can be downloaded at any size), else HTTP.
+// SendDocument uploads via the transport that keeps the payload recoverable:
+//   - ≤19 MB → HTTP: the file gets a Bot API file_id, which the pinned-manifest
+//     recovery path (HTTP getChat + download) can read directly. Small files
+//     gain nothing from MTProto and would lose that interoperability.
+//   - >19 MB → MTProto: HTTP uploads beyond 20 MB can never be downloaded
+//     again by a bot, so MTProto is the only correct transport. On MTProto
+//     failure, an error is returned — a >19 MB HTTP "success" would be a
+//     silent data-loss trap.
 func (h *Hybrid) SendDocument(ctx context.Context, chatID int64, filename string, data []byte, caption string) (int, string, error) {
-	if h.mgr != nil {
+	if h.mgr != nil && len(data) > sizeThreshold {
 		svc, err := h.mgr.API(ctx)
-		if err == nil {
-			msgID, fileID, serr := svc.SendDocument(ctx, chatID, filename, data, caption)
-			if serr == nil {
-				return msgID, fileID, nil
-			}
-			// Fall through to HTTP only for small payloads: a >20 MB upload
-			// would "succeed" on HTTP but could never be downloaded again.
-			if len(data) <= 19<<20 {
-				return h.http.SendDocument(ctx, chatID, filename, data, caption)
-			}
-			return 0, "", fmt.Errorf("mtg hybrid: mtproto send failed and payload too large for HTTP fallback: %w", serr)
+		if err != nil {
+			return 0, "", fmt.Errorf("mtg hybrid: payload %d bytes needs MTProto (HTTP could never download it back) and mtproto is unavailable: %w", len(data), err)
 		}
+		return svc.SendDocument(ctx, chatID, filename, data, caption)
 	}
 	return h.http.SendDocument(ctx, chatID, filename, data, caption)
 }

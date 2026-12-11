@@ -533,7 +533,7 @@ func buildStore(ctx context.Context, cfg *config.Config) (store.Store, error) {
 			if cfg.Telegram.APIID == 0 || cfg.Telegram.APIHash == "" {
 				return nil, fmt.Errorf("MTProto transport enabled but AWAKI_TG_API_ID and AWAKI_TG_API_HASH are not set (https://my.telegram.org — free, no login)")
 			}
-			// Raise the 19 MB Bot API caps to the MTProto cap (default 100 MB,
+			// Raise the 19 MB Bot API caps to the MTProto cap (default 200 MB,
 			// override with AWAKI_MT_PROTO_CAP_MB).
 			sqlstore.SetSnapshotLimits(int(cfg.MTProtoCap))
 			project.SetArchiveLimit(int(cfg.MTProtoCap))

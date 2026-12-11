@@ -16,7 +16,7 @@ const (
 
 // largeFileLimit is the per-file cap applied when the MTProto bridge is
 // active. Defaults to the Bot API limit; raised by SetLargeFileLimit at
-// boot when AWAKI_TG_TRANSPORT=mtproto (default 100 MB, matching the
+// boot when AWAKI_TG_TRANSPORT=mtproto (default 200 MB, matching the
 // storage caps).
 var largeFileLimit = int64(maxGenericFileSize)
 

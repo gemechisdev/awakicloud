@@ -32,6 +32,9 @@ type Manager struct {
 	starting bool
 	startErr error
 	ready    chan struct{}
+	// readyOnce guards close(ready): Run's success path and the error
+	// handler below can both reach the close, and a double close panics.
+	readyOnce sync.Once
 }
 
 // NewManager creates a lazy MTProto connection manager. Call Start at boot
@@ -53,16 +56,12 @@ func (m *Manager) Start(ctx context.Context) {
 	m.mu.Unlock()
 
 	go func() {
-		runCtx, cancel := context.WithCancel(ctx)
-		defer cancel()
-		_ = runCtx
-
 		err := Run(ctx, m.token, m.apiID, m.apiHash, m.sessionPath, func(runCtx context.Context, svc *Service) error {
 			m.mu.Lock()
 			m.svc = svc
 			m.startErr = nil
-			close(m.ready)
 			m.mu.Unlock()
+			m.readyOnce.Do(func() { close(m.ready) })
 			log.Info().Msg("mtg: manager connection ready")
 
 			// Block until ctx is done, keeping the connection alive.
@@ -72,8 +71,8 @@ func (m *Manager) Start(ctx context.Context) {
 		if err != nil {
 			m.mu.Lock()
 			m.startErr = err
-			close(m.ready) // unblock waiters; they will see the error
 			m.mu.Unlock()
+			m.readyOnce.Do(func() { close(m.ready) })
 			log.Error().Err(err).Msg("mtg: connection failed")
 		}
 	}()

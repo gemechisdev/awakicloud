@@ -165,10 +165,10 @@ func Load() (*Config, error) {
 		cfg.LLM.Timeout = 3 * time.Minute
 	}
 
-	// MTProto per-file cap. Default 100 MB: comfortable for a growing SQLite
+	// MTProto per-file cap. Default 200 MB: comfortable for a growing SQLite
 	// database and project zip without risking the 2 GB MTProto limit or
 	// exhausting disk on restore. Override with AWAKI_MT_PROTO_CAP_MB.
-	cfg.MTProtoCap = 100 << 20
+	cfg.MTProtoCap = 200 << 20
 	if s := env("AWAKI_MT_PROTO_CAP_MB"); s != "" {
 		if v, err := strconv.Atoi(s); err == nil && v > 0 {
 			cfg.MTProtoCap = int64(v) << 20
