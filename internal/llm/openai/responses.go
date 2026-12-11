@@ -71,7 +71,7 @@ func (a *ResponsesAdapter) CallContinue(
 	body := map[string]any{
 		"model": model,
 		"input": input,
-		"store": true,
+		"store": shouldStore(ctx),
 	}
 	if previousID != "" {
 		body["previous_response_id"] = previousID

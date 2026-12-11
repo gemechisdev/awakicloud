@@ -125,6 +125,12 @@ func (c *Channel) convertAndDispatch(ctx context.Context, msgs []*models.Message
 		}
 	}
 
+	// /ask is text only. With media it would fall through to the agent and be saved.
+	if len(attachments) > 0 && hasAskCaption(msgs) {
+		c.send(ctx, chatID, "/ask only takes text, so nothing was sent\\.")
+		return
+	}
+
 	text := strings.Join(textParts, "\n\n")
 
 	var fileTexts []string

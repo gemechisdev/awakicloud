@@ -197,6 +197,9 @@ func (e *Engine) handleMessage(ctx context.Context, msg channel.Message) {
 func (e *Engine) handleCommand(ctx context.Context, msg channel.Message) {
 	cmd := msg.Command
 	switch cmd.Name {
+	case channel.CmdAsk:
+		cmd.Result.Handled = true
+		e.cmdAsk(ctx, msg, cmdRaw(cmd))
 	case channel.CmdNewChat:
 		cmd.Result.Handled = true
 		e.cmdNewChat(ctx, msg, cmdRaw(cmd))
