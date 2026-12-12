@@ -131,10 +131,11 @@ func gitStatusMap(dir string) map[string]string {
 		return nil
 	}
 	out, err := runGit(repo, "status", "--porcelain")
-	if err != nil || out == "" {
+	if err != nil {
 		return nil
 	}
-	// Build a map keyed by path relative to `dir`.
+	// Build a map keyed by path relative to `dir`. An empty map (clean repo)
+	// is still returned non-nil so the Git column is shown for clean trees too.
 	m := make(map[string]string, 64)
 	for _, line := range strings.Split(out, "\n") {
 		if len(line) < 4 {
