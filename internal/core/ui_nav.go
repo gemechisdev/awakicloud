@@ -19,7 +19,7 @@ const (
 	navProjects = "📁 Projects"
 	navSettings = "⚙️ Settings"
 	navProfile  = "👤 Profile"
-	navFiles    = "📂 Files"
+	navFiles    = "🗃️ Files"
 )
 
 func mainMenuKeyboard(current string) channel.KeyboardMessage {
@@ -65,9 +65,8 @@ func mainMenuKeyboard(current string) channel.KeyboardMessage {
 		},
 		RowTitles: map[int]string{0: "Chat & projects", 2: "Setup", 3: "Work", 5: "Help"},
 		ReplyKeyboard: [][]string{
-			{navNewChat, navChats},
-			{navProjects, navFiles},
-			{navSettings, navProfile},
+			{navNewChat, navChats, navFiles},
+			{navProjects, navSettings, navProfile},
 		},
 	}
 }

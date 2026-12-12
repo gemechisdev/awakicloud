@@ -357,16 +357,8 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 	}
 	visible := l.Entries[lo:hi]
 
-	// Git status map (nil when not in a repo).
+	// Git status map, keyed by dir-relative path (nil when no repo found).
 	gitMap := gitStatusMap(abs)
-	var gitPrefix string // repo-relative prefix for this dir
-	if gitMap != nil {
-		repo := gitRepo(abs)
-		gitPrefix, _ = filepath.Rel(repo, abs)
-		if gitPrefix == "." {
-			gitPrefix = ""
-		}
-	}
 
 	var b strings.Builder
 	if opts.Notice != "" {
@@ -401,7 +393,7 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 			b.WriteString("| Name | Size | Mod |\n|---|---|---|\n")
 		}
 		for _, e := range visible {
-			b.WriteString(entryRow2(e, hasGit, gitMap, gitPrefix) + "\n")
+			b.WriteString(entryRow2(e, hasGit, gitMap) + "\n")
 		}
 		if l.Truncated {
 			fmt.Fprintf(&b, "\n⚠️ Too many entries — showing the first %d. Ask the agent to search (glob_files) or open a subfolder directly with /files <path>.\n", MaxList)
@@ -449,8 +441,9 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		{Text: "📦 ZIP", CallbackData: cbSimple(KindZip, self)},
 		{Text: "🕘 Recent", CallbackData: cbSimple(KindRecent, 0)},
 	})
-	// Git: only shown when this folder lives inside a work tree.
-	if gitRepo(abs) != "" {
+	// Git: shown when a repo is found here (gitStatusMap also searches one
+	// level down, so the button row stays consistent with the table column).
+	if gitMap != nil {
 		rows = append(rows, []Button{
 			{Text: "🌿 Git", CallbackData: cbGit(KindGit, self)},
 			{Text: "📊 Status", CallbackData: cbGit(KindGitStatus, self)},
@@ -565,9 +558,8 @@ func entryRow(e Entry) string {
 }
 
 // entryRow2 renders a table row with optional Git status and Modified-time columns.
-// gitMap is nil when the folder is not inside a git work tree.
-// gitPrefix is the repo-relative path of the directory being listed ("" = root).
-func entryRow2(e Entry, hasGit bool, gitMap map[string]string, gitPrefix string) string {
+// gitMap is keyed by dir-relative path; nil when no git repo is found.
+func entryRow2(e Entry, hasGit bool, gitMap map[string]string) string {
 	name := cellSafe(e.Name)
 	icon, sizeCell := "📄", HumanSize(e.Size)
 	switch {
@@ -577,14 +569,10 @@ func entryRow2(e Entry, hasGit bool, gitMap map[string]string, gitPrefix string)
 		icon, sizeCell = "📁", "—"
 		name = name + "/"
 	}
-	// Git status.
+	// Git status (dir-relative lookup).
 	gitCell := "—"
 	if hasGit && gitMap != nil && !e.Outside {
-		rel := e.Name
-		if gitPrefix != "" {
-			rel = gitPrefix + "/" + e.Name
-		}
-		if st, ok := gitMap[rel]; ok {
+		if st, ok := gitMap[e.Name]; ok {
 			gitCell = st
 		}
 	}

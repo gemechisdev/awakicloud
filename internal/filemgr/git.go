@@ -3,6 +3,7 @@ package filemgr
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
@@ -28,6 +29,29 @@ func gitRepo(dir string) string {
 		return ""
 	}
 	return strings.TrimSpace(out)
+}
+
+// gitRepoAny is gitRepo with a one-level-down fallback: when dir itself is
+// not inside a work tree (e.g. the workspace root sits one level above the
+// checked-out repo), the immediate child directories are probed for a repo.
+// Returns (repo, childName) where childName is "" when dir is inside the
+// repo directly.
+func gitRepoAny(dir string) (repo, child string) {
+	if r := gitRepo(dir); r != "" {
+		return r, ""
+	}
+	des, err := os.ReadDir(dir)
+	if err != nil {
+		return "", ""
+	}
+	for _, de := range des {
+		if de.IsDir() {
+			if r := gitRepo(filepath.Join(dir, de.Name())); r != "" {
+				return r, de.Name()
+			}
+		}
+	}
+	return "", ""
 }
 
 // runGit runs a git command in dir and returns trimmed stdout.
@@ -91,11 +115,18 @@ type GitInfo struct {
 	Upstream  string // e.g. "origin/main"
 }
 
-// gitStatusMap returns a map of repo-relative path → porcelain status code
+// gitStatusMap returns a map of **dir-relative** path → porcelain status code
 // (e.g. "??" untracked, "M" modified, "A" staged-add, "D" deleted, "R" renamed).
-// Returns nil when dir is not inside a git work tree.
+// The keys are relative to `dir`, so callers can look up an entry by its
+// immediate name when `dir` is the repo root, or by `prefix/name` otherwise.
+//
+// If `dir` is not inside a git work tree, one level down is searched for a
+// child directory that IS a repo root (common for promoted projects where
+// the workspace root sits one level above the actual `.git`).
+//
+// Returns nil when no relevant repo is found.
 func gitStatusMap(dir string) map[string]string {
-	repo := gitRepo(dir)
+	repo, _ := gitRepoAny(dir)
 	if repo == "" {
 		return nil
 	}
@@ -103,6 +134,7 @@ func gitStatusMap(dir string) map[string]string {
 	if err != nil || out == "" {
 		return nil
 	}
+	// Build a map keyed by path relative to `dir`.
 	m := make(map[string]string, 64)
 	for _, line := range strings.Split(out, "\n") {
 		if len(line) < 4 {
@@ -114,16 +146,25 @@ func gitStatusMap(dir string) map[string]string {
 		if i := strings.Index(path, " -> "); i >= 0 {
 			path = path[i+len(" -> "):]
 		}
-		m[path] = status
+		// path is relative to repo; we need it relative to dir.
+		rel, rerr := filepath.Rel(dir, filepath.Join(repo, path))
+		if rerr != nil {
+			rel = path
+		}
+		m[rel] = status
 	}
 	return m
 }
 
 // gitInfo collects the dashboard state for dir.
 func gitInfo(dir string) (*GitInfo, error) {
-	repo := gitRepo(dir)
+	repo, child := gitRepoAny(dir)
 	if repo == "" {
 		return nil, fmt.Errorf("this folder is not inside a git repository")
+	}
+	if child != "" {
+		// Repo lives in a subfolder: show state from the repo root.
+		dir = repo
 	}
 	g := &GitInfo{Repo: repo, Dir: dir}
 
@@ -329,7 +370,7 @@ func (m *Manager) gitSync(id int, op, remoteIdx int, opts Options) Result {
 		opts.Notice = "🔒 Git write actions are disabled in plan mode."
 		return Result{Screen: m.Dir(id, 0, opts)}
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -391,7 +432,7 @@ func (m *Manager) gitStatusScreen(id int, opts Options) Result {
 	if err != nil {
 		return errResult(err)
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -425,7 +466,7 @@ func (m *Manager) gitLogScreen(id, skip int, opts Options) Result {
 	if err != nil {
 		return errResult(err)
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -466,7 +507,7 @@ func (m *Manager) gitBranchScreen(id int, opts Options) Result {
 	if err != nil {
 		return errResult(err)
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -535,7 +576,7 @@ func (m *Manager) gitRemotesScreen(id int, opts Options) Result {
 	if err != nil {
 		return errResult(err)
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -581,7 +622,7 @@ func (m *Manager) gitDiffScreen(id int, opts Options) Result {
 	if err != nil {
 		return errResult(err)
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -610,7 +651,7 @@ func (m *Manager) gitStageAll(id int, opts Options) Result {
 		opts.Notice = "🔒 Git write actions are disabled in plan mode."
 		return Result{Screen: m.Dir(id, 0, opts)}
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -632,7 +673,7 @@ func (m *Manager) gitCommitPrompt(id int, opts Options) Result {
 		opts.Notice = "🔒 Git write actions are disabled in plan mode."
 		return Result{Screen: m.Dir(id, 0, opts)}
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -656,7 +697,7 @@ func (m *Manager) GitCommit(id int, message string, opts Options) Result {
 	if !opts.AllowWrite {
 		return errResult(errors.New("git write actions are disabled in plan mode"))
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -681,7 +722,7 @@ func (m *Manager) GitSwitch(id int, branch string, opts Options) Result {
 	if !opts.AllowWrite {
 		return errResult(errors.New("git write actions are disabled in plan mode"))
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -706,7 +747,7 @@ func (m *Manager) gitCheckout(id int, branchIdx int, opts Options) Result {
 		opts.Notice = "🔒 Git write actions are disabled in plan mode."
 		return Result{Screen: m.Dir(id, 0, opts)}
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}
@@ -748,7 +789,7 @@ func (m *Manager) gitAICommit(id int, opts Options) Result {
 		opts.Notice = "🔒 Git write actions are disabled in plan mode."
 		return Result{Screen: m.Dir(id, 0, opts)}
 	}
-	repo := gitRepo(abs)
+	repo, _ := gitRepoAny(abs)
 	if repo == "" {
 		return errResult(errors.New("not inside a git repository"))
 	}

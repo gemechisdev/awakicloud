@@ -166,6 +166,60 @@ func TestGitAICommitInject(t *testing.T) {
 	}
 }
 
+func TestGitStatusMapChildRepo(t *testing.T) {
+	// Create a parent dir with a child that is a git repo.
+	parent := t.TempDir()
+	repo := filepath.Join(parent, "proj")
+	run := func(dir string, args ...string) {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = append(cmd.Environ(),
+			"GIT_AUTHOR_NAME=t", "GIT_AUTHOR_EMAIL=t@t",
+			"GIT_COMMITTER_NAME=t", "GIT_COMMITTER_EMAIL=t@t",
+			"GIT_TERMINAL_PROMPT=0")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %s: %v: %s", strings.Join(args, " "), err, out)
+		}
+	}
+	os.MkdirAll(repo, 0o755)
+	run(repo, "init", "-b", "main")
+	run(repo, "config", "user.name", "t")
+	run(repo, "config", "user.email", "t@t")
+	if err := os.WriteFile(filepath.Join(repo, "a.txt"), []byte("x\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	run(repo, "add", "-A")
+	run(repo, "commit", "-m", "init")
+	// Add an untracked file so the status map is non-empty.
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// From the parent dir, gitStatusMap should find the child repo.
+	m := gitStatusMap(parent)
+	if m == nil {
+		t.Fatal("gitStatusMap(parent) returned nil — expected child repo discovery")
+	}
+	// The entry key is dir-relative: "proj/b.txt".
+	if got, ok := m["proj/b.txt"]; !ok || got != "??" {
+		t.Fatalf("expected proj/b.txt → ??, got %q (ok=%v)", got, ok)
+	}
+}
+
+func TestGitStatusMapInRepo(t *testing.T) {
+	repo := initRepo(t)
+	if err := os.WriteFile(filepath.Join(repo, "b.txt"), []byte("y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := gitStatusMap(repo)
+	if m == nil {
+		t.Fatal("gitStatusMap returned nil for a dirty repo")
+	}
+	if got, ok := m["b.txt"]; !ok || got != "??" {
+		t.Fatalf("expected b.txt → ??, got %q (ok=%v)", got, ok)
+	}
+}
+
 func rowsContain(rows [][]Button, want string) bool {
 	for _, r := range rows {
 		for _, b := range r {
