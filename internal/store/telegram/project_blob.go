@@ -24,11 +24,13 @@ func NewProjectBlob(s *Store) *ProjectBlob {
 func (p *ProjectBlob) SaveArchive(ctx context.Context, meta project.Meta, zip []byte) error {
 	caption := fmt.Sprintf("awaki:project;id=%s;slug=%s;chat=%s;hash=%s;name=%s;ver=%d",
 		meta.ID, meta.Slug, meta.ChatID, meta.Hash, escapeCaption(meta.Name), meta.UpdatedAt.Unix())
+	// Outer gzip (see project.CompressArchive): smaller upload, faster restore.
+	payload := project.CompressArchive(zip)
 	// delete previous message if indexed
 	if e, ok := p.s.idx.get("project", meta.Slug); ok && e.MessageID != 0 {
 		_ = p.s.api.deleteMessage(ctx, p.s.chatID, e.MessageID)
 	}
-	msgID, fileID, err := p.s.api.sendDocument(ctx, p.s.chatID, meta.Slug+".zip", zip, caption)
+	msgID, fileID, err := p.s.api.sendDocument(ctx, p.s.chatID, meta.Slug+".zip", payload, caption)
 	if err != nil {
 		return err
 	}
@@ -46,6 +48,11 @@ func (p *ProjectBlob) LoadArchive(ctx context.Context, slug string) (project.Met
 		return project.Meta{}, nil, fmt.Errorf("project %q not in telegram index: %w", slug, fs.ErrNotExist)
 	}
 	data, err := p.s.api.downloadFile(ctx, e.FileID)
+	if err != nil {
+		return project.Meta{}, nil, err
+	}
+	// Transparently undo CompressArchive; plain legacy zips pass through.
+	data, err = project.DecompressArchive(data)
 	if err != nil {
 		return project.Meta{}, nil, err
 	}
