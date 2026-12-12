@@ -181,6 +181,10 @@ func (e *Engine) wizardFiles(ctx context.Context, msg channel.Message, w *uiWiza
 		res = fm.Submit(w.Kind, id, text, opts)
 	case filemgr.WizardReplaceWith:
 		res = fm.SubmitReplace(id, w.Draft["find"], text, opts)
+	case filemgr.WizardGitCommit:
+		res = fm.GitCommit(id, text, opts)
+	case filemgr.WizardGitBranch:
+		res = fm.GitSwitch(id, text, opts)
 	default:
 		res = fm.Submit(w.Kind, id, text, opts)
 	}

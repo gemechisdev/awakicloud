@@ -194,6 +194,37 @@ func (m *Manager) Handle(a Action, opts Options) Result {
 		return Result{Screen: m.Dir(a.ID, 0, opts)}
 	case KindSearch: // read-only features stay available in plan mode
 		return m.prompt(a)
+	case KindGit:
+		return m.GitScreen(a.ID, opts)
+	case KindGitStatus:
+		return m.gitStatusScreen(a.ID, opts)
+	case KindGitBranch:
+		if !opts.AllowWrite {
+			return m.gitBranchScreen(a.ID, opts)
+		}
+		return Result{
+			Screen: Screen{Text: "🔀 **Switch branch**\n\nSend me the branch name as your next message."},
+			Prompt: &Prompt{Kind: WizardGitBranch, ID: a.ID, CancelData: cbGit(KindGit, a.ID)},
+		}
+	case KindGitLog:
+		return m.gitLogScreen(a.ID, a.Arg, opts)
+	case KindGitRemote:
+		return m.gitRemotesScreen(a.ID, opts)
+	case KindGitDiff:
+		return m.gitDiffScreen(a.ID, opts)
+	case KindGitPull, KindGitPush, KindGitFetch:
+		op := 0
+		switch a.Kind {
+		case KindGitPush:
+			op = 1
+		case KindGitFetch:
+			op = 2
+		}
+		return m.gitSync(a.ID, op, a.Arg, opts)
+	case KindGitStage:
+		return m.gitStageAll(a.ID, opts)
+	case KindGitCommit:
+		return m.gitCommitPrompt(a.ID, opts)
 	case KindRecent:
 		return Result{Screen: m.RecentScreen(opts)}
 	case KindZip:
@@ -394,6 +425,14 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		{Text: "📦 ZIP", CallbackData: cbSimple(KindZip, self)},
 		{Text: "🕘 Recent", CallbackData: cbSimple(KindRecent, 0)},
 	})
+	// Git: only shown when this folder lives inside a work tree.
+	if gitRepo(abs) != "" {
+		rows = append(rows, []Button{
+			{Text: "🌿 Git", CallbackData: cbGit(KindGit, self)},
+			{Text: "📊 Status", CallbackData: cbGit(KindGitStatus, self)},
+			{Text: "⬇️ Pull", CallbackData: cbGitArg(KindGitPull, self, 0)},
+		})
+	}
 	sortLabel, hideLabel := "↕ Sort: name", "👁 Dotfiles: shown"
 	if lopts.Sort == "size" || lopts.Sort == "time" {
 		sortLabel = "↕ Sort: " + lopts.Sort

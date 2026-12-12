@@ -24,6 +24,9 @@ const (
 	WizardMove        = "files_move"
 	WizardCopyTo      = "files_copyto"
 	WizardUnzip       = "files_unzip"
+
+	WizardGitCommit = "files_git_commit"
+	WizardGitBranch = "files_git_branch"
 )
 
 // Prompt asks the engine to collect one line of text from the owner.

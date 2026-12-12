@@ -37,7 +37,19 @@ const (
 	KindPreview = "prev"    // files:prev:<id>    toggle diff previews
 	KindUndo    = "undo"    // files:undo:<seq>   revert an edit
 	KindRename  = "ren"     // files:ren:<id>     prompt: rename <id>
-	maxCbNumber = 1<<31 - 1
+	// Git (multi-remote; arg = remote index or page, see git.go)
+	KindGit       = "git"   // files:git:<id>            repo dashboard
+	KindGitStatus = "gstat" // files:gstat:<id>          detailed status
+	KindGitBranch = "gbr"   // files:gbr:<id>            branch list / switch prompt
+	KindGitLog    = "glog"  // files:glog:<id>:<page>    recent commits (paged)
+	KindGitRemote = "grmt"  // files:grmt:<id>           remotes overview
+	KindGitPull   = "gpull" // files:gpull:<id>:<remoteIdx>
+	KindGitPush   = "gpush" // files:gpush:<id>:<remoteIdx>
+	KindGitFetch  = "gftc"  // files:gftc:<id>:<remoteIdx>
+	KindGitStage  = "gadd"  // files:gadd:<id>           stage all changes
+	KindGitCommit = "gcmt"  // files:gcmt:<id>           prompt: commit staged
+	KindGitDiff   = "gdiff" // files:gdiff:<id>          diff stat
+	maxCbNumber   = 1<<31 - 1
 )
 
 // Action is a parsed `files:*` callback.
@@ -59,9 +71,10 @@ func ParseCallback(data string) (Action, error) {
 	}
 	a := Action{Kind: parts[0]}
 	switch a.Kind {
-	case KindDir, KindFile, KindFileNum:
-		// optional third segment
-	case KindCopy, KindEdit, KindDelAsk, KindDelete, KindSend, KindNewDir, KindNewFile, KindRename, KindUpload, KindReplace, KindPatch, KindUndo, KindLines, KindGetDoc, KindSearch, KindZip, KindRecent, KindDup, KindCopyTo, KindMove, KindUnzip, KindSort, KindHidden, KindApply, KindDiscard, KindPreview:
+	case KindDir, KindFile, KindFileNum, KindGitLog, KindGitPull, KindGitPush, KindGitFetch:
+		// optional third segment (log page / remote index)
+	case KindCopy, KindEdit, KindDelAsk, KindDelete, KindSend, KindNewDir, KindNewFile, KindRename, KindUpload, KindReplace, KindPatch, KindUndo, KindLines, KindGetDoc, KindSearch, KindZip, KindRecent, KindDup, KindCopyTo, KindMove, KindUnzip, KindSort, KindHidden, KindApply, KindDiscard, KindPreview,
+		KindGit, KindGitStatus, KindGitBranch, KindGitRemote, KindGitStage, KindGitCommit, KindGitDiff:
 		if len(parts) != 2 {
 			return Action{}, fmt.Errorf("malformed files callback %q", data)
 		}
