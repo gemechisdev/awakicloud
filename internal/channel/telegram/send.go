@@ -234,7 +234,15 @@ func (c *Channel) SendKeyboardToOwner(ctx context.Context, km channel.KeyboardMe
 // SendRichScreen sends a Telegram Rich Message screen with styled buttons.
 // km.Text is treated as Markdown and converted to Rich HTML before send so
 // **bold**, `code`, lists, etc. render correctly (never as raw asterisks).
+// A reply keyboard (km.ReplyKeyboard), if set, is delivered as a separate
+// "Navigation" message so the persistent bottom bar is refreshed for every
+// screen — otherwise Telegram keeps the client-cached old keyboard forever.
 func (c *Channel) SendRichScreen(ctx context.Context, km channel.KeyboardMessage, editMsgID int) (int, error) {
+	if len(km.ReplyKeyboard) > 0 && editMsgID == 0 {
+		if _, err := c.client.SendMessageWithReplyKeyboard(ctx, c.ownerID, "Navigation", km.ReplyKeyboard); err != nil {
+			log.Warn().Err(err).Msg("telegram reply keyboard failed")
+		}
+	}
 	return c.sendRichScreen(ctx, c.ownerID, km.Text, km.Rows, km.RowTitles, editMsgID)
 }
 
