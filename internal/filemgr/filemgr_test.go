@@ -312,7 +312,7 @@ func TestDirScreenRoot(t *testing.T) {
 	if !strings.Contains(s.Text, "📂 `"+filepath.Base(root)+"`") {
 		t.Fatalf("header missing:\n%s", s.Text)
 	}
-	for _, want := range []string{"| Name | Size |", "| 📁 `src/` | — |", "| 📄 `main.go` | 29 B |", "`.hidden`"} {
+	for _, want := range []string{"| Name | Size | Mod |", "| 📁 `src/` | — |", "| 📄 `main.go` | 29 B |", "`.hidden`"} {
 		if !strings.Contains(s.Text, want) {
 			t.Errorf("text missing %q:\n%s", want, s.Text)
 		}

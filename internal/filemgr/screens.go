@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode/utf8"
 )
 
@@ -356,6 +357,17 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 	}
 	visible := l.Entries[lo:hi]
 
+	// Git status map (nil when not in a repo).
+	gitMap := gitStatusMap(abs)
+	var gitPrefix string // repo-relative prefix for this dir
+	if gitMap != nil {
+		repo := gitRepo(abs)
+		gitPrefix, _ = filepath.Rel(repo, abs)
+		if gitPrefix == "." {
+			gitPrefix = ""
+		}
+	}
+
 	var b strings.Builder
 	if opts.Notice != "" {
 		b.WriteString(opts.Notice + "\n\n")
@@ -379,12 +391,17 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		}
 		b.WriteString(meta + "\n\n")
 		// A table (rich screens render it natively; classic ones degrade to
-		// bullets) so name and size line up in columns. Table cells hold
-		// text only — Telegram does not allow buttons inside them — so the
-		// tap targets stay in the button grid below.
-		b.WriteString("| Name | Size |\n|---|---|\n")
+		// bullets) so columns line up. Table cells hold text only — Telegram
+		// does not allow buttons inside them — so tap targets stay in the
+		// button grid below.
+		hasGit := gitMap != nil
+		if hasGit {
+			b.WriteString("| Name | Size | Git | Mod |\n|---|---|---|---|\n")
+		} else {
+			b.WriteString("| Name | Size | Mod |\n|---|---|---|\n")
+		}
 		for _, e := range visible {
-			b.WriteString(entryRow(e) + "\n")
+			b.WriteString(entryRow2(e, hasGit, gitMap, gitPrefix) + "\n")
 		}
 		if l.Truncated {
 			fmt.Fprintf(&b, "\n⚠️ Too many entries — showing the first %d. Ask the agent to search (glob_files) or open a subfolder directly with /files <path>.\n", MaxList)
@@ -544,6 +561,59 @@ func entryRow(e Entry) string {
 		return "| 📁 " + code(name+"/") + " | — |"
 	default:
 		return "| 📄 " + code(name) + " | " + HumanSize(e.Size) + " |"
+	}
+}
+
+// entryRow2 renders a table row with optional Git status and Modified-time columns.
+// gitMap is nil when the folder is not inside a git work tree.
+// gitPrefix is the repo-relative path of the directory being listed ("" = root).
+func entryRow2(e Entry, hasGit bool, gitMap map[string]string, gitPrefix string) string {
+	name := cellSafe(e.Name)
+	icon, sizeCell := "📄", HumanSize(e.Size)
+	switch {
+	case e.Outside:
+		icon, sizeCell = "🔗", "outside workspace"
+	case e.Dir:
+		icon, sizeCell = "📁", "—"
+		name = name + "/"
+	}
+	// Git status.
+	gitCell := "—"
+	if hasGit && gitMap != nil && !e.Outside {
+		rel := e.Name
+		if gitPrefix != "" {
+			rel = gitPrefix + "/" + e.Name
+		}
+		if st, ok := gitMap[rel]; ok {
+			gitCell = st
+		}
+	}
+	// Relative modified time.
+	modCell := relTime(e.ModTime)
+
+	if hasGit {
+		return fmt.Sprintf("| %s %s | %s | %s | %s |", icon, code(name), sizeCell, gitCell, modCell)
+	}
+	return fmt.Sprintf("| %s %s | %s | %s |", icon, code(name), sizeCell, modCell)
+}
+
+// relTime formats t as a short relative age: "now", "5m", "3h", "2d", "4w".
+func relTime(t time.Time) string {
+	if t.IsZero() {
+		return "—"
+	}
+	d := time.Since(t)
+	switch {
+	case d < time.Minute:
+		return "now"
+	case d < time.Hour:
+		return fmt.Sprintf("%dm", int(d.Minutes()))
+	case d < 24*time.Hour:
+		return fmt.Sprintf("%dh", int(d.Hours()))
+	case d < 7*24*time.Hour:
+		return fmt.Sprintf("%dd", int(d.Hours()/24))
+	default:
+		return fmt.Sprintf("%dw", int(d.Hours()/168))
 	}
 }
 

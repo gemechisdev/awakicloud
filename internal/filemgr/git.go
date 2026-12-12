@@ -91,6 +91,34 @@ type GitInfo struct {
 	Upstream  string // e.g. "origin/main"
 }
 
+// gitStatusMap returns a map of repo-relative path → porcelain status code
+// (e.g. "??" untracked, "M" modified, "A" staged-add, "D" deleted, "R" renamed).
+// Returns nil when dir is not inside a git work tree.
+func gitStatusMap(dir string) map[string]string {
+	repo := gitRepo(dir)
+	if repo == "" {
+		return nil
+	}
+	out, err := runGit(repo, "status", "--porcelain")
+	if err != nil || out == "" {
+		return nil
+	}
+	m := make(map[string]string, 64)
+	for _, line := range strings.Split(out, "\n") {
+		if len(line) < 4 {
+			continue
+		}
+		status := strings.TrimSpace(line[:2])
+		path := strings.TrimSpace(line[3:])
+		// Renamed: "old -> new" — key by the new name.
+		if i := strings.Index(path, " -> "); i >= 0 {
+			path = path[i+len(" -> "):]
+		}
+		m[path] = status
+	}
+	return m
+}
+
 // gitInfo collects the dashboard state for dir.
 func gitInfo(dir string) (*GitInfo, error) {
 	repo := gitRepo(dir)
