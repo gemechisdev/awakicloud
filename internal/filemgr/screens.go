@@ -199,8 +199,11 @@ func (m *Manager) Handle(a Action, opts Options) Result {
 	case KindGitStatus:
 		return m.gitStatusScreen(a.ID, opts)
 	case KindGitBranch:
+		return m.gitBranchScreen(a.ID, opts)
+	case KindGitBranchPrompt:
 		if !opts.AllowWrite {
-			return m.gitBranchScreen(a.ID, opts)
+			opts.Notice = "🔒 Git write actions are disabled in plan mode."
+			return Result{Screen: m.gitBranchScreen(a.ID, opts).Screen}
 		}
 		return Result{
 			Screen: Screen{Text: "🔀 **Switch branch**\n\nSend me the branch name as your next message."},
@@ -212,6 +215,8 @@ func (m *Manager) Handle(a Action, opts Options) Result {
 		return m.gitRemotesScreen(a.ID, opts)
 	case KindGitDiff:
 		return m.gitDiffScreen(a.ID, opts)
+	case KindGitCheckout:
+		return m.gitCheckout(a.ID, a.Arg, opts)
 	case KindGitPull, KindGitPush, KindGitFetch:
 		op := 0
 		switch a.Kind {
@@ -225,6 +230,8 @@ func (m *Manager) Handle(a Action, opts Options) Result {
 		return m.gitStageAll(a.ID, opts)
 	case KindGitCommit:
 		return m.gitCommitPrompt(a.ID, opts)
+	case KindGitAICommit:
+		return m.gitAICommit(a.ID, opts)
 	case KindRecent:
 		return Result{Screen: m.RecentScreen(opts)}
 	case KindZip:

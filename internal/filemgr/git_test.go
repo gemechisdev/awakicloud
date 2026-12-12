@@ -73,10 +73,14 @@ func TestGitInfoAndScreens(t *testing.T) {
 		t.Fatalf("log missing commit: %q", res.Screen.Text)
 	}
 
-	// Branch screen marks main.
-	res = m.Handle(Action{Kind: KindGitBranch, ID: 0}, Options{})
+	// Branch screen marks main and shows checkout buttons.
+	res = m.Handle(Action{Kind: KindGitBranch, ID: 0}, Options{AllowWrite: true})
 	if !strings.Contains(res.Screen.Text, "main") {
 		t.Fatalf("branch screen missing main: %q", res.Screen.Text)
+	}
+	// There should be a "New branch…" button in AllowWrite mode.
+	if !rowsContain(res.Screen.Rows, "New branch") {
+		t.Fatalf("branch screen missing New button: %+v", res.Screen.Rows)
 	}
 
 	// Stage all + commit wizard.
@@ -124,6 +128,8 @@ func TestGitParseCallbacks(t *testing.T) {
 		{"files:git:5", KindGit, 5, 0},
 		{"files:gpull:5:2", KindGitPull, 5, 2},
 		{"files:glog:7:3", KindGitLog, 7, 3},
+		{"files:gco:4:1", KindGitCheckout, 4, 1},
+		{"files:gaic:3", KindGitAICommit, 3, 0},
 	} {
 		a, err := ParseCallback(tc.data)
 		if err != nil {
@@ -135,6 +141,28 @@ func TestGitParseCallbacks(t *testing.T) {
 	}
 	if _, err := ParseCallback("files:gpush:5:x"); err == nil {
 		t.Fatal("non-numeric remote index accepted")
+	}
+}
+
+func TestGitAICommitInject(t *testing.T) {
+	repo := initRepo(t)
+	m := New()
+	if err := m.SetRoot(repo); err != nil {
+		t.Fatal(err)
+	}
+	// Add a change so there's something to commit.
+	if err := os.WriteFile(filepath.Join(repo, "c.txt"), []byte("y\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	res := m.Handle(Action{Kind: KindGitAICommit, ID: 0}, Options{AllowWrite: true})
+	if res.Inject == "" {
+		t.Fatal("expected inject message, got empty")
+	}
+	if !strings.Contains(res.Inject, "Recent commits") {
+		t.Fatalf("inject missing recent commits: %q", res.Inject)
+	}
+	if !strings.Contains(res.Inject, "Staged changes") {
+		t.Fatalf("inject missing staged diff: %q", res.Inject)
 	}
 }
 

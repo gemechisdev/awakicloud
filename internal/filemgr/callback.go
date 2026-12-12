@@ -40,7 +40,9 @@ const (
 	// Git (multi-remote; arg = remote index or page, see git.go)
 	KindGit       = "git"   // files:git:<id>            repo dashboard
 	KindGitStatus = "gstat" // files:gstat:<id>          detailed status
-	KindGitBranch = "gbr"   // files:gbr:<id>            branch list / switch prompt
+	KindGitBranch = "gbr"   // files:gbr:<id>            branch list screen
+	KindGitCheckout = "gco" // files:gco:<id>:<branchIdx> checkout by index
+	KindGitBranchPrompt = "gbrp" // files:gbrp:<id>     wizard: new/switch branch
 	KindGitLog    = "glog"  // files:glog:<id>:<page>    recent commits (paged)
 	KindGitRemote = "grmt"  // files:grmt:<id>           remotes overview
 	KindGitPull   = "gpull" // files:gpull:<id>:<remoteIdx>
@@ -48,6 +50,7 @@ const (
 	KindGitFetch  = "gftc"  // files:gftc:<id>:<remoteIdx>
 	KindGitStage  = "gadd"  // files:gadd:<id>           stage all changes
 	KindGitCommit = "gcmt"  // files:gcmt:<id>           prompt: commit staged
+	KindGitAICommit = "gaic" // files:gaic:<id>          AI-assisted commit (inject log+diff to agent)
 	KindGitDiff   = "gdiff" // files:gdiff:<id>          diff stat
 	maxCbNumber   = 1<<31 - 1
 )
@@ -74,10 +77,12 @@ func ParseCallback(data string) (Action, error) {
 	case KindDir, KindFile, KindFileNum, KindGitLog, KindGitPull, KindGitPush, KindGitFetch:
 		// optional third segment (log page / remote index)
 	case KindCopy, KindEdit, KindDelAsk, KindDelete, KindSend, KindNewDir, KindNewFile, KindRename, KindUpload, KindReplace, KindPatch, KindUndo, KindLines, KindGetDoc, KindSearch, KindZip, KindRecent, KindDup, KindCopyTo, KindMove, KindUnzip, KindSort, KindHidden, KindApply, KindDiscard, KindPreview,
-		KindGit, KindGitStatus, KindGitBranch, KindGitRemote, KindGitStage, KindGitCommit, KindGitDiff:
+		KindGit, KindGitStatus, KindGitBranch, KindGitBranchPrompt, KindGitRemote, KindGitStage, KindGitCommit, KindGitAICommit, KindGitDiff:
 		if len(parts) != 2 {
 			return Action{}, fmt.Errorf("malformed files callback %q", data)
 		}
+	case KindGitCheckout:
+		// files:gco:<id>:<branchIdx> — optional third segment (branch index)
 	default:
 		return Action{}, fmt.Errorf("unknown files action %q", a.Kind)
 	}

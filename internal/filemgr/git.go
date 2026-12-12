@@ -206,6 +206,7 @@ func (m *Manager) GitScreen(id int, opts Options) Result {
 		rows = append(rows, []Button{
 			{Text: "➕ Stage all", CallbackData: cbGit(KindGitStage, self)},
 			{Text: "💾 Commit…", CallbackData: cbGit(KindGitCommit, self)},
+			{Text: "🤖 AI commit", CallbackData: cbGit(KindGitAICommit, self)},
 		})
 	}
 	if opts.AllowWrite {
@@ -430,6 +431,8 @@ func (m *Manager) gitLogScreen(id, skip int, opts Options) Result {
 }
 
 // gitBranchScreen lists local branches with the current one marked.
+// Each branch (up to a cap) gets a direct ⬅ checkout button — no text prompt.
+// The "🔀 New branch…" button opens the wizard for switching to a new name.
 func (m *Manager) gitBranchScreen(id int, opts Options) Result {
 	abs, err := m.Resolve(id)
 	if err != nil {
@@ -445,24 +448,51 @@ func (m *Manager) gitBranchScreen(id int, opts Options) Result {
 	if err != nil {
 		return errResult(err)
 	}
-	var b strings.Builder
-	fmt.Fprintf(&b, "## 🔀 Branches — %s\n\n", m.Display(repo))
+	// Parse branch names + current marker.
+	type br struct {
+		Name    string
+		Current bool
+	}
+	var branches []br
 	for _, line := range strings.Split(out, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		if strings.HasPrefix(line, "* ") {
-			fmt.Fprintf(&b, "- **%s** ← current\n", strings.TrimPrefix(line, "* "))
+		cur := strings.HasPrefix(line, "* ")
+		if cur {
+			line = strings.TrimPrefix(line, "* ")
+		}
+		branches = append(branches, br{Name: line, Current: cur})
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "## 🔀 Branches — %s\n\n", m.Display(repo))
+	for i, br := range branches {
+		if br.Current {
+			fmt.Fprintf(&b, "%d. **%s** ← current\n", i+1, br.Name)
 		} else {
-			b.WriteString("- " + line + "\n")
+			fmt.Fprintf(&b, "%d. %s\n", i+1, br.Name)
 		}
 	}
-	rows := [][]Button{{
-		{Text: "🔀 Switch branch…", CallbackData: cbGit(KindGitBranch, self)},
-	}}
+
+	var rows [][]Button
+	// Direct checkout buttons (skip the current branch).
+	const maxBranchButtons = 5
+	checked := 0
+	for i, br := range branches {
+		if br.Current {
+			continue
+		}
+		if checked >= maxBranchButtons {
+			break
+		}
+		rows = append(rows, []Button{{Text: "⬅ " + trunc(br.Name, 18), CallbackData: cbGitArg(KindGitCheckout, self, i)}})
+		checked++
+	}
 	if opts.AllowWrite {
 		rows = append(rows, []Button{
+			{Text: "🔀 New branch…", CallbackData: cbGit(KindGitBranchPrompt, self)},
 			{Text: "⬇️ Pull", CallbackData: cbGit(KindGitPull, self)},
 			{Text: "⬆️ Push", CallbackData: cbGit(KindGitPush, self)},
 		})
@@ -636,4 +666,94 @@ func (m *Manager) GitSwitch(id int, branch string, opts Options) Result {
 	}
 	opts.Notice = "✅ Switched to " + branch
 	return Result{Screen: m.GitScreen(id, opts).Screen}
+}
+
+// gitCheckout handles a direct ⬅ branch button (by index in the list).
+func (m *Manager) gitCheckout(id int, branchIdx int, opts Options) Result {
+	abs, err := m.Resolve(id)
+	if err != nil {
+		return errResult(err)
+	}
+	if !opts.AllowWrite {
+		opts.Notice = "🔒 Git write actions are disabled in plan mode."
+		return Result{Screen: m.Dir(id, 0, opts)}
+	}
+	repo := gitRepo(abs)
+	if repo == "" {
+		return errResult(errors.New("not inside a git repository"))
+	}
+	// Re-list branches (the list may have changed since the button was drawn).
+	out, err := runGit(repo, "branch", "--list")
+	if err != nil {
+		return errResult(err)
+	}
+	var names []string
+	for _, line := range strings.Split(out, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "* ") {
+			line = strings.TrimPrefix(line, "* ")
+		}
+		names = append(names, line)
+	}
+	if branchIdx < 0 || branchIdx >= len(names) {
+		return errResult(fmt.Errorf("branch index %d out of range (%d branches)", branchIdx, len(names)))
+	}
+	branch := names[branchIdx]
+	if err := runGitErr(repo, "checkout", branch); err != nil {
+		return errResult(err)
+	}
+	opts.Notice = "✅ Switched to " + branch
+	return Result{Screen: m.GitScreen(id, opts).Screen}
+}
+
+// gitAICommit builds a prompt message for the agent: git log + staged diff,
+// so it can write a commit message that matches the repo's style.
+func (m *Manager) gitAICommit(id int, opts Options) Result {
+	abs, err := m.Resolve(id)
+	if err != nil {
+		return errResult(err)
+	}
+	if !opts.AllowWrite {
+		opts.Notice = "🔒 Git write actions are disabled in plan mode."
+		return Result{Screen: m.Dir(id, 0, opts)}
+	}
+	repo := gitRepo(abs)
+	if repo == "" {
+		return errResult(errors.New("not inside a git repository"))
+	}
+	// Recent commits (pattern).
+	logOut, _ := runGit(repo, "log", "--oneline", "-5")
+	if strings.TrimSpace(logOut) == "" {
+		logOut = "(no commits yet)"
+	}
+	// Staged diff.
+	di, _ := runGit(repo, "diff", "--cached")
+	if strings.TrimSpace(di) == "" {
+		// Nothing staged yet — stage all first, then report.
+		if err := runGitErr(repo, "add", "-A"); err != nil {
+			return errResult(fmt.Errorf("git add failed: %w", err))
+		}
+		di, _ = runGit(repo, "diff", "--cached")
+		if strings.TrimSpace(di) == "" {
+			opts.Notice = "⚠️ Nothing to commit — working tree is clean."
+			return Result{Screen: m.GitScreen(id, opts).Screen}
+		}
+	}
+	if len(di) > 4000 {
+		di = di[:4000] + "\n… (truncated)"
+	}
+	msg := fmt.Sprintf(
+		"Write a git commit message for the staged changes below, matching the style of recent commits.\n"+
+			"Use `git_commit` to commit with that message.\n\n"+
+			"## Recent commits\n```\n%s\n```\n\n"+
+			"## Staged changes (git diff --cached)\n```\n%s\n```",
+		logOut, di,
+	)
+	return Result{
+		NoScreen: true,
+		Inject:   msg,
+	}
 }
