@@ -208,6 +208,8 @@ func (c *Channel) handleCallback(ctx context.Context, cb *models.CallbackQuery) 
 		Reply:         c.newReplier(chatID),
 		EditMessageID: editID,
 		From:          senderOf(&cb.From),
+		ChatID:        chatID,
+		IsGroup:       chatID < 0,
 	})
 }
 
