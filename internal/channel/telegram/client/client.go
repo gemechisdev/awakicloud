@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/go-telegram/bot"
@@ -32,6 +34,9 @@ type Client struct {
 	// largeSend sends documents beyond the Bot API 50 MB upload cap over
 	// MTProto (up to 2 GB). Optional; nil means large sends error out.
 	largeSend func(ctx context.Context, chatID int64, filename string, data []byte, caption string) error
+
+	mu           sync.Mutex
+	botUsernames []string
 }
 
 // SetLargeDownload installs the MTProto download bridge.
@@ -88,6 +93,25 @@ func (c *Client) DeleteWebhook(ctx context.Context, dropPending bool) error {
 
 func (c *Client) SetMyCommands(ctx context.Context, commands []models.BotCommand) {
 	c.b.SetMyCommands(ctx, &bot.SetMyCommandsParams{Commands: commands})
+}
+
+// BotID returns the bot's numeric user id (parsed from the token prefix).
+func (c *Client) BotID() int64 {
+	return c.b.ID()
+}
+
+// BotUsernames returns the bot's username (via getMe), best-effort.
+// Used for group-chat mention detection.
+func (c *Client) BotUsernames(ctx context.Context) []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.botUsernames != nil {
+		return c.botUsernames
+	}
+	if me, err := c.b.GetMe(ctx); err == nil && me != nil {
+		c.botUsernames = []string{strings.ToLower(me.Username)}
+	}
+	return c.botUsernames
 }
 
 // EscapeMarkdown escapes special characters for Telegram MarkdownV2.

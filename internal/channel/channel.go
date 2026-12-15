@@ -79,6 +79,11 @@ type Message struct {
 	Reply         transport.Replier
 	EditMessageID int     // if set, UI keyboards should edit this Telegram message
 	From          *Sender // nil for synthetic/hook-originated messages
+	// ChatID is the Telegram chat the request came from (private chat = user
+	// id, group = negative chat id). Used to deliver UI screens in the same
+	// chat. 0 = channel default (owner's private chat).
+	ChatID  int64
+	IsGroup bool
 
 	// QuotedText is the text the user replied-to or quoted in this message,
 	// rendered as a block. Populated by the channel layer from Telegram's

@@ -227,8 +227,13 @@ func (c *Channel) sendOrEditKeyboard(ctx context.Context, chatID int64, editMsgI
 }
 
 // SendKeyboardToOwner implements core.keyboardSender for UI screens.
+// Delivery target: the per-request chat set by SetChatTarget, else owner.
 func (c *Channel) SendKeyboardToOwner(ctx context.Context, km channel.KeyboardMessage) {
-	c.sendOrEditKeyboard(ctx, c.ownerID, 0, km)
+	target := c.chatTargetLocked()
+	if km.ChatID != 0 {
+		target = km.ChatID
+	}
+	c.sendOrEditKeyboard(ctx, target, 0, km)
 }
 
 // SendRichScreen sends a Telegram Rich Message screen with styled buttons.
@@ -238,17 +243,25 @@ func (c *Channel) SendKeyboardToOwner(ctx context.Context, km channel.KeyboardMe
 // "Navigation" message so the persistent bottom bar is refreshed for every
 // screen — otherwise Telegram keeps the client-cached old keyboard forever.
 func (c *Channel) SendRichScreen(ctx context.Context, km channel.KeyboardMessage, editMsgID int) (int, error) {
+	target := c.chatTargetLocked()
+	if km.ChatID != 0 {
+		target = km.ChatID
+	}
 	if len(km.ReplyKeyboard) > 0 && editMsgID == 0 {
-		if _, err := c.client.SendMessageWithReplyKeyboard(ctx, c.ownerID, "Navigation", km.ReplyKeyboard); err != nil {
+		if _, err := c.client.SendMessageWithReplyKeyboard(ctx, target, "Navigation", km.ReplyKeyboard); err != nil {
 			log.Warn().Err(err).Msg("telegram reply keyboard failed")
 		}
 	}
-	return c.sendRichScreen(ctx, c.ownerID, km.Text, km.Rows, km.RowTitles, editMsgID)
+	return c.sendRichScreen(ctx, target, km.Text, km.Rows, km.RowTitles, editMsgID)
 }
 
 // SendOrEditKeyboardToOwner edits the callback message when editMsgID > 0.
 func (c *Channel) SendOrEditKeyboardToOwner(ctx context.Context, editMsgID int, km channel.KeyboardMessage) {
-	c.sendOrEditKeyboard(ctx, c.ownerID, editMsgID, km)
+	target := c.chatTargetLocked()
+	if km.ChatID != 0 {
+		target = km.ChatID
+	}
+	c.sendOrEditKeyboard(ctx, target, editMsgID, km)
 }
 
 // markdownToTelegramHTML converts Markdown UI copy into Telegram HTML.

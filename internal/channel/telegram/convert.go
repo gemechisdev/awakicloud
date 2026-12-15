@@ -184,6 +184,8 @@ func (c *Channel) convertAndDispatch(ctx context.Context, msgs []*models.Message
 		Attachments: attachments,
 		Reply:       reply,
 		From:        from,
+		ChatID:      chatID,
+		IsGroup:     chatID < 0,
 	})
 }
 

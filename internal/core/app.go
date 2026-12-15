@@ -163,6 +163,11 @@ func (e *Engine) Busy() bool {
 }
 
 func (e *Engine) handleMessage(ctx context.Context, msg channel.Message) {
+	// Route UI screens (keyboards / rich screens) to the chat the request
+	// came from, not always the owner's private chat.
+	if ks, ok := e.ch.(interface{ SetChatTarget(chatID int64) }); ok {
+		ks.SetChatTarget(msg.ChatID)
+	}
 	// UI callbacks, reply-keyboard labels, and provider wizards
 	if msg.Command == nil && e.handleUICallback(ctx, msg) {
 		return
@@ -618,8 +623,8 @@ func (e *Engine) runAgentContinue(ctx context.Context, msg channel.Message) {
 		// user turn so it picks up its own last report and carries on with
 		// the logical next step.
 		input := agent.RunInput{
-			Messages:   ch.Messages(),
-			UserBlocks: []types.ContentBlock{types.TextBlock("Continue")},
+			Messages:       ch.Messages(),
+			UserBlocks:     []types.ContentBlock{types.TextBlock("Continue")},
 			PermissionMode: permMode.String(),
 		}
 		sink := newAgentSink(agentCtx, ch, bus)

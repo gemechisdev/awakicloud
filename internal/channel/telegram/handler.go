@@ -10,6 +10,18 @@ import (
 	"github.com/rs/zerolog/log"
 )
 
+// mentionsBot reports whether a raw group-message body mentions the bot.
+// names are the bot's username(s); text may be the message or its caption.
+func mentionsBot(names []string, text string) bool {
+	text = strings.ToLower(text)
+	for _, n := range names {
+		if strings.Contains(text, "@"+n) {
+			return true
+		}
+	}
+	return false
+}
+
 type mediaGroupBuffer struct {
 	messages []*models.Message
 	timer    *time.Timer
@@ -92,11 +104,61 @@ func (c *Channel) dispatchUpdate(ctx context.Context, update *models.Update) {
 	// MTProto can target this chat later. Best effort.
 	c.rememberPeer(msg.From.ID)
 
+	// Group chats: a plain message is only a request when it mentions the
+	// bot (any of its @usernames). Slash commands and button taps already
+	// passed the command/callback gates above. Unauthorized senders were
+	// rejected earlier, so only authorized users can reach this point.
+	if msg.Chat.ID < 0 {
+		if c.groupMentionRequired(ctx, msg) {
+			return
+		}
+	}
+
+	// Group chats: a plain message is only a request when it mentions the
+	// bot (any of its @usernames). Slash commands and button taps already
+	// passed the command/callback gates above. Unauthorized senders were
+	// rejected earlier, so only authorized users can reach this point.
+	if msg.Chat.ID < 0 {
+		if c.groupMentionRequired(ctx, msg) {
+			return
+		}
+	}
+
 	if msg.MediaGroupID != "" {
 		c.handleMediaGroup(ctx, msg)
 	} else {
 		c.convertAndDispatch(ctx, []*models.Message{msg})
 	}
+}
+
+// groupMentionRequired reports whether a group message should be ignored.
+// It returns true (ignore) when the message does not mention the bot.
+func (c *Channel) groupMentionRequired(ctx context.Context, msg *models.Message) bool {
+	names := c.BotUsernames(ctx)
+	if len(names) == 0 {
+		// No username known (getMe failed?) — be permissive rather than
+		// silently deaf in groups.
+		return false
+	}
+	if msg.MediaGroupID != "" {
+		// Media groups: check the caption of the first message only (media
+		// messages carry no text; a caption on any message counts).
+		if mentionsBot(names, msg.Caption) {
+			return false
+		}
+	} else {
+		text := msg.Text
+		if mentionsBot(names, text) {
+			return false
+		}
+		// A reply to the bot's own message also counts as addressing it.
+		if msg.ReplyToMessage != nil && msg.ReplyToMessage.From != nil &&
+			msg.ReplyToMessage.From.IsBot && msg.ReplyToMessage.From.ID == c.BotID() {
+			return false
+		}
+	}
+	log.Trace().Int64("chat", msg.Chat.ID).Msg("group message without bot mention ignored")
+	return true
 }
 
 func (c *Channel) handleCallback(ctx context.Context, cb *models.CallbackQuery) {

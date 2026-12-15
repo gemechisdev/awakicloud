@@ -25,4 +25,9 @@ type KeyboardMessage struct {
 	ReplyKeyboard [][]string
 	// RemoveReplyKeyboard clears the persistent keyboard when true.
 	RemoveReplyKeyboard bool
+	// ChatID targets the delivery chat. 0 = use the channel's default
+	// (owner-private) chat. The channel layer sets this from the incoming
+	// update so multi-account / group-chat UIs reply where the request
+	// came from.
+	ChatID int64
 }

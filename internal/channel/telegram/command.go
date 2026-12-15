@@ -67,7 +67,7 @@ func (c *Channel) handleCommand(ctx context.Context, chatID int64, reply transpo
 	}
 
 	cmd := &channel.Command{Name: name, Args: map[string]string{"raw": rawArgs}, Result: &channel.CommandResult{}}
-	c.handler(ctx, channel.Message{Text: cmdText, Reply: reply, Command: cmd, From: from})
+	c.handler(ctx, channel.Message{Text: cmdText, Reply: reply, Command: cmd, From: from, ChatID: chatID, IsGroup: chatID < 0})
 
 	if cmd.Result.Error != nil {
 		c.send(ctx, chatID, "Error: "+client.EscapeMarkdown(cmd.Result.Error.Error()))
