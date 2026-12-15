@@ -134,10 +134,10 @@ func (c *Channel) dispatchUpdate(ctx context.Context, update *models.Update) {
 // groupMentionRequired reports whether a group message should be ignored.
 // It returns true (ignore) when the message does not mention the bot.
 func (c *Channel) groupMentionRequired(ctx context.Context, msg *models.Message) bool {
-	names := c.BotUsernames(ctx)
+	// No username known (getMe failed?) — be permissive rather than
+	// silently deaf in groups.
+	names := c.client.BotUsernames(ctx)
 	if len(names) == 0 {
-		// No username known (getMe failed?) — be permissive rather than
-		// silently deaf in groups.
 		return false
 	}
 	if msg.MediaGroupID != "" {
@@ -153,7 +153,7 @@ func (c *Channel) groupMentionRequired(ctx context.Context, msg *models.Message)
 		}
 		// A reply to the bot's own message also counts as addressing it.
 		if msg.ReplyToMessage != nil && msg.ReplyToMessage.From != nil &&
-			msg.ReplyToMessage.From.IsBot && msg.ReplyToMessage.From.ID == c.BotID() {
+			msg.ReplyToMessage.From.IsBot && msg.ReplyToMessage.From.ID == c.client.BotID() {
 			return false
 		}
 	}
