@@ -16,6 +16,7 @@ import (
 type Agent struct {
 	client       llm.LLM
 	instructions func() string
+	instructionOverride func() string // per-run override (e.g. per-sender prompt note)
 	registry     *tools.Registry
 	localTools   map[string]toolTypes.Tool
 	taskPlan     *system.TaskPlan
@@ -55,6 +56,24 @@ func New(client llm.LLM, instructions func() string, registry *tools.Registry) *
 	))
 
 	return a
+}
+
+// BaseInstructions returns the base instruction provider result (without any
+// per-run override). Used to compose extended instructions for a specific run.
+func (a *Agent) BaseInstructions() string {
+	if a.instructions == nil {
+		return ""
+	}
+	return a.instructions()
+}
+
+// SetInstructionOverride installs a per-run instructions provider (e.g. to
+// append a per-sender identity note). When set, it takes precedence over the
+// base instructions for the next Run.
+func (a *Agent) SetInstructionOverride(fn func() string) {
+	a.subMu.Lock()
+	defer a.subMu.Unlock()
+	a.instructionOverride = fn
 }
 
 func (a *Agent) AddBeforeHook(fn hook.BeforeIterationFunc) {

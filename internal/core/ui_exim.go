@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/exim"
 	"github.com/rs/zerolog/log"
@@ -356,6 +357,9 @@ func (e *Engine) eximSource() exim.Source {
 	if e.mcp != nil {
 		src.MCP = e.mcp.Store()
 	}
+	if e.accounts != nil {
+		src.Accounts = &accounts.Store{M: e.accounts}
+	}
 	return src
 }
 
@@ -369,6 +373,9 @@ func (e *Engine) eximTarget() exim.Target {
 	}
 	if e.mcp != nil {
 		tgt.MCP = e.mcp.Store()
+	}
+	if e.accounts != nil {
+		tgt.Accounts = &accounts.Store{M: e.accounts}
 	}
 	return tgt
 }

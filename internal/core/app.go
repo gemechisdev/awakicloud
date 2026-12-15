@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/core/agent"
 	"github.com/gemechischala/awaki/internal/core/chat"
@@ -48,10 +50,15 @@ type Engine struct {
 	tasksMgr  *tasks.Manager
 	permStore *permission.Store
 	ssh       *sshcreds.Store
+	accounts  *accounts.Manager
+	ownerID   int64
 	ui        uiState
 	steer     steerState
 	// rebuildAgent recreates the LLM client from the active provider/model pair.
 	rebuildAgent func() error
+	// rebuildAgentFor optionally rebuilds the LLM client resolving the model
+	// for a specific account selection (per-user model support).
+	rebuildAgentFor func(selectedModelID string) error
 	// projectSyncInterval is the debounced auto-sync tick for active projects.
 	projectSyncInterval time.Duration
 
@@ -60,7 +67,7 @@ type Engine struct {
 
 	// navMu serialises chat/project navigation (new, resume, move, rename,
 	// create) so double-taps and concurrent callbacks cannot interleave.
-	navMu sync.Mutex
+	navMu          sync.Mutex
 	cloud          cloudCache
 	healthSnapshot func() map[string]any
 
@@ -70,20 +77,27 @@ type Engine struct {
 }
 
 type Params struct {
-	Channel             channel.Channel
-	Store               store.Store
-	Agent               *agent.Agent
-	Chats               *chat.Manager
-	Scheduler           *scheduler.Scheduler
-	Registry            *tools.Registry
-	Providers           *providers.Store
-	Projects            *project.Manager
-	MCP                 *mcp.Manager
-	Tasks               *tasks.Manager
-	PermStore           *permission.Store
-	SSH                 *sshcreds.Store
+	Channel   channel.Channel
+	Store     store.Store
+	Agent     *agent.Agent
+	Chats     *chat.Manager
+	Scheduler *scheduler.Scheduler
+	Registry  *tools.Registry
+	Providers *providers.Store
+	Projects  *project.Manager
+	MCP       *mcp.Manager
+	Tasks     *tasks.Manager
+	PermStore *permission.Store
+	SSH       *sshcreds.Store
+	// Accounts is nil in single-owner mode (legacy behavior: only the
+	// channel-layer owner id is authorized).
+	Accounts *accounts.Manager
+	// OwnerID is the deployer's Telegram id, used as fallback authorization
+	// when Accounts is nil and as the "owner" account identity.
+	OwnerID             int64
 	ProjectSyncInterval time.Duration
 	RebuildAgent        func() error
+	RebuildAgentFor     func(selectedModelID string) error
 	HealthSnapshot      func() map[string]any
 }
 
@@ -99,9 +113,12 @@ func New(p Params) *Engine {
 		projects:            p.Projects,
 		mcp:                 p.MCP,
 		ssh:                 p.SSH,
+		accounts:            p.Accounts,
+		ownerID:             p.OwnerID,
 		tasksMgr:            p.Tasks,
 		permStore:           p.PermStore,
 		rebuildAgent:        p.RebuildAgent,
+		rebuildAgentFor:     p.RebuildAgentFor,
 		projectSyncInterval: p.ProjectSyncInterval,
 		healthSnapshot:      p.HealthSnapshot,
 	}
@@ -280,6 +297,9 @@ func (e *Engine) handleCommand(ctx context.Context, msg channel.Message) {
 		e.uiSchedulesBoard(ctx, msg)
 		return
 	case channel.CmdSSH:
+		if e.requireOwner(ctx, msg) {
+			return
+		}
 		e.uiSSHBoard(ctx, msg)
 		return
 	case channel.CmdMode:
@@ -294,6 +314,9 @@ func (e *Engine) handleCommand(ctx context.Context, msg channel.Message) {
 		e.setPermissionMode(ctx, msg, raw)
 		return
 	case channel.CmdExport:
+		if e.requireOwner(ctx, msg) {
+			return
+		}
 		e.uiExportStart(ctx, msg)
 		return
 	case channel.CmdExportChat:
@@ -301,6 +324,9 @@ func (e *Engine) handleCommand(ctx context.Context, msg channel.Message) {
 		e.cmdExportChat(ctx, msg, cmdRaw(cmd))
 		return
 	case channel.CmdImport:
+		if e.requireOwner(ctx, msg) {
+			return
+		}
 		e.uiImportStart(ctx, msg)
 		return
 	case channel.CmdPlan:
@@ -321,6 +347,15 @@ func (e *Engine) handleCommand(ctx context.Context, msg channel.Message) {
 		e.uiAllModels(ctx, msg, 0)
 	case channel.CmdProviderAdd, channel.CmdModelAdd:
 		e.handleProvidersCommand(ctx, cmd)
+	case channel.CmdAccounts:
+		e.cmdAccounts(ctx, msg)
+		return
+	case channel.CmdAccountAdd:
+		e.cmdAddAccount(ctx, msg, cmdRaw(cmd))
+		return
+	case channel.CmdAccountRemove:
+		e.cmdAccountRemove(ctx, msg, cmdRaw(cmd))
+		return
 	}
 }
 
@@ -329,6 +364,21 @@ func (e *Engine) reloadLLM() error {
 		return nil
 	}
 	return e.rebuildAgent()
+}
+
+// reloadLLMFor rebuilds the LLM client resolving the model for the given
+// per-account selection (falls back to the global default when empty).
+// In single-process mode the shared agent picks up the account's model; when
+// another account runs concurrently the shared client follows the last
+// selection — acceptable on the shared single-session model.
+func (e *Engine) reloadLLMFor(selectedModelID string) error {
+	if selectedModelID == "" || e.rebuildAgent == nil {
+		return e.reloadLLM()
+	}
+	if e.rebuildAgentFor == nil {
+		return e.reloadLLM()
+	}
+	return e.rebuildAgentFor(selectedModelID)
 }
 
 // setActive marks the engine as busy and returns a release function.
@@ -346,6 +396,12 @@ func (e *Engine) setActive(run *activeRun) func() {
 
 func (e *Engine) runAgent(ctx context.Context, msg channel.Message) {
 	reply := msg.Reply
+
+	// Per-account model: rebuild the client for the sender's selection
+	// (no-op when accounts are off or they use the global default).
+	if a, ok := e.accountOf(msg); ok && e.accounts != nil {
+		_ = e.reloadLLMFor(e.accounts.SelectedModel(a.UserID))
+	}
 
 	// No model selected yet — guide the owner instead of failing mid-run.
 	if e.providers != nil {
@@ -390,6 +446,7 @@ func (e *Engine) runAgent(ctx context.Context, msg channel.Message) {
 		_ = reply.SendText(ctx, "Could not load this chat's project, so nothing was run: "+err.Error())
 		return
 	}
+	e.setPromptForSender(msg)
 
 	agentCtx = transport.WithReplier(agentCtx, reply)
 
@@ -464,6 +521,34 @@ func (e *Engine) runAgent(ctx context.Context, msg channel.Message) {
 	e.syncActiveProjectIfDirty(context.WithoutCancel(ctx))
 }
 
+// setPromptForSender installs a per-sender instruction override so the agent
+// knows who it is serving (multi-account mode). No-op in single-owner mode
+// or when the sender is the owner (the base prompt already describes them).
+func (e *Engine) setPromptForSender(msg channel.Message) {
+	if e.accounts == nil || msg.From == nil || e.agent == nil {
+		return
+	}
+	a, ok := e.accounts.Authorize(msg.From.ID)
+	if !ok || a.Role == accounts.RoleOwner {
+		return
+	}
+	name := a.DisplayName
+	if name == "" && a.Username != "" {
+		name = "@" + a.Username
+	}
+	if name == "" {
+		name = "user"
+	}
+	note := "\n\n<current-user>\n" +
+		"You are currently serving " + name + " (Telegram user " +
+		strconv.FormatInt(a.UserID, 10) + ", role: " + a.RoleLabel() + "), " +
+		"not the owner. Address them as " + name + ". The owner's identity, " +
+		"preferences and memory files describe the OWNER; this person has " +
+		"their own account sharing the same agent, projects and workspace.\n" +
+		"</current-user>"
+	// Append to whatever the base instructions provider returns.
+	e.agent.SetInstructionOverride(func() string { return e.agent.BaseInstructions() + note })
+}
 
 // runAgentContinue resumes the active chat from persisted history using the
 // currently selected model/provider. Intended for the Continue button shown
@@ -518,21 +603,45 @@ func (e *Engine) runAgentContinue(ctx context.Context, msg channel.Message) {
 		_ = reply.SendText(ctx, "Error: "+err.Error())
 		return
 	}
+	e.setPromptForSender(msg)
+	agentCtx = transport.WithReplier(agentCtx, reply)
+
+	permMode := permission.ModeAuto
+	if e.permStore != nil {
+		permMode = e.permStore.Get(ch.ID)
+	}
+
 	if !agent.Resumable(ch.Messages()) {
 		bus.Close()
-		_ = reply.SendText(ctx, "Nothing pending: the last reply finished. Send a message to carry on.")
+		// Not a protocol-level resume (history ends on a finished assistant
+		// reply) — instead of refusing, hand the agent a plain "Continue"
+		// user turn so it picks up its own last report and carries on with
+		// the logical next step.
+		input := agent.RunInput{
+			Messages:   ch.Messages(),
+			UserBlocks: []types.ContentBlock{types.TextBlock("Continue")},
+			PermissionMode: permMode.String(),
+		}
+		sink := newAgentSink(agentCtx, ch, bus)
+		_ = reply.SendText(ctx, "▶️ Continuing…")
+		go func() {
+			defer bus.Close()
+			if err := e.agent.Run(agentCtx, input, sink); err != nil {
+				log.Error().Err(err).Msg("engine: continue run failed")
+			}
+		}()
+		finalText := reply.ConsumeEvents(agentCtx, recv, run.replyInbox)
+		if finalText != "" {
+			_ = reply.SendText(ctx, finalText)
+		}
+		e.chats.SummarizeIfNeeded(context.WithoutCancel(ctx), ch)
+		e.syncActiveProjectIfDirty(context.WithoutCancel(ctx))
 		return
 	}
 	if err := e.bindWorkspaceForChat(ctx, ch.ID, ch.Mode, ch.ProjectSlug); err != nil {
 		bus.Close()
 		_ = reply.SendText(ctx, "Could not load this chat's project, so nothing was run: "+err.Error())
 		return
-	}
-	agentCtx = transport.WithReplier(agentCtx, reply)
-
-	permMode := permission.ModeAuto
-	if e.permStore != nil {
-		permMode = e.permStore.Get(ch.ID)
 	}
 
 	input := agent.RunInput{
@@ -710,7 +819,6 @@ func (e *Engine) healthCommandText() string {
 	// Fenced JSON so Telegram renders a monospace / copyable block.
 	return "```json\n" + string(b) + "\n```"
 }
-
 
 // cmdRaw returns the trimmed free-text argument of a command.
 func cmdRaw(cmd *channel.Command) string {

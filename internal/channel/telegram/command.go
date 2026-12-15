@@ -9,6 +9,8 @@ import (
 	"github.com/gemechischala/awaki/internal/channel/telegram/client"
 	"github.com/gemechischala/awaki/internal/store"
 	"github.com/gemechischala/awaki/internal/transport"
+
+	"github.com/go-telegram/bot/models"
 )
 
 // commandMap is derived from channel.Commands (single source of truth).
@@ -29,7 +31,20 @@ func helpText() string {
 	return channel.HelpText()
 }
 
-func (c *Channel) handleCommand(ctx context.Context, chatID int64, reply transport.Replier, cmdText string) {
+// senderOf extracts channel.Sender from a Bot API user.
+func senderOf(u *models.User) *channel.Sender {
+	if u == nil {
+		return nil
+	}
+	name := u.Username
+	if name == "" {
+		name = strings.TrimSpace(u.FirstName + " " + u.LastName)
+	}
+	disp := strings.TrimSpace(u.FirstName + " " + u.LastName)
+	return &channel.Sender{ID: u.ID, Username: name, DisplayName: disp}
+}
+
+func (c *Channel) handleCommand(ctx context.Context, chatID int64, reply transport.Replier, cmdText string, from *channel.Sender) {
 	cmdText = strings.TrimSpace(cmdText)
 	fields := strings.Fields(cmdText)
 	cmdName := cmdText
@@ -52,7 +67,7 @@ func (c *Channel) handleCommand(ctx context.Context, chatID int64, reply transpo
 	}
 
 	cmd := &channel.Command{Name: name, Args: map[string]string{"raw": rawArgs}, Result: &channel.CommandResult{}}
-	c.handler(ctx, channel.Message{Text: cmdText, Reply: reply, Command: cmd})
+	c.handler(ctx, channel.Message{Text: cmdText, Reply: reply, Command: cmd, From: from})
 
 	if cmd.Result.Error != nil {
 		c.send(ctx, chatID, "Error: "+client.EscapeMarkdown(cmd.Result.Error.Error()))

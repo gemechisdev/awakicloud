@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/mcp"
 	"github.com/gemechischala/awaki/internal/permission"
 	"github.com/gemechischala/awaki/internal/project"
@@ -26,6 +27,7 @@ type Target struct {
 	Projects  *project.Manager
 	Scheduler *scheduler.Scheduler
 	PermStore *permission.Store
+	Accounts  *accounts.Store
 }
 
 // Inspect opens a ZIP and returns the manifest without applying changes.
@@ -358,6 +360,20 @@ func Import(data []byte, tgt Target, sel Selection) (Result, error) {
 				res.Warnings = append(res.Warnings, "permission_modes: "+err.Error())
 			} else {
 				res.Counts[CatPermission] = 1
+			}
+		}
+	}
+
+	// accounts
+	if sel.Has(CatAccounts) && tgt.Accounts != nil {
+		raw, err := readBytes("accounts.json")
+		if err != nil {
+			res.Warnings = append(res.Warnings, "accounts: "+err.Error())
+		} else {
+			if err := tgt.Accounts.Restore(raw); err != nil {
+				res.Warnings = append(res.Warnings, "accounts: "+err.Error())
+			} else {
+				res.Counts[CatAccounts] = 1
 			}
 		}
 	}

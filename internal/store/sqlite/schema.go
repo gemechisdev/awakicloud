@@ -67,4 +67,9 @@ CREATE TABLE IF NOT EXISTS ssh_identities (
   github_user TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS accounts (
+  user_id INTEGER PRIMARY KEY,
+  data_json TEXT NOT NULL
+);
 `

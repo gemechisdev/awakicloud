@@ -133,6 +133,11 @@ func (a *Agent) Run(ctx context.Context, input RunInput, sink transport.Sink) er
 		}
 
 		sys := a.instructions()
+		if a.instructionOverride != nil {
+			if ov := a.instructionOverride(); ov != "" {
+				sys = ov
+			}
+		}
 		if input.ExtraSystem != "" {
 			sys = sys + "\n\n" + input.ExtraSystem
 		}

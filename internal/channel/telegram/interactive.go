@@ -120,9 +120,15 @@ func (c *Channel) handlePollAnswer(ctx context.Context, ans *models.PollAnswer) 
 	if ans == nil {
 		return
 	}
-	// Owner-only when user present
-	if ans.User != nil && ans.User.ID != c.ownerID {
-		return
+	// Authorized users only when user present
+	if ans.User != nil {
+		if c.authorize != nil {
+			if _, ok := c.authorize(ans.User.ID); !ok {
+				return
+			}
+		} else if ans.User.ID != c.ownerID {
+			return
+		}
 	}
 
 	c.mu.Lock()

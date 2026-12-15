@@ -60,7 +60,30 @@ func (c *Channel) dispatchUpdate(ctx context.Context, update *models.Update) {
 		return
 	}
 	msg := update.Message
-	if msg.From == nil || msg.From.ID != c.ownerID {
+	if msg.From == nil {
+		log.Trace().Msg("ignoring message with no sender")
+		return
+	}
+
+	// Pending @username claims: a user added by handle claims their account
+	// with their first message. The claim hook may authorize them.
+	if c.onFirstContact != nil {
+		c.onFirstContact(msg.From.ID, msg.From.Username,
+			strings.TrimSpace(msg.From.FirstName+" "+msg.From.LastName))
+	}
+
+	// Cheap pre-filter: when an authorizer is installed, unknown senders get
+	// the unauthorized notice instead of being processed.
+	if c.authorize != nil {
+		if _, ok := c.authorize(msg.From.ID); !ok {
+			if c.rejectUnauthorized != nil {
+				c.rejectUnauthorized(ctx, msg.From, msg.Chat.ID)
+			} else {
+				log.Trace().Int64("user", msg.From.ID).Msg("ignoring message from unauthorized user")
+			}
+			return
+		}
+	} else if msg.From.ID != c.ownerID {
 		log.Trace().Msg("ignoring message from non-owner")
 		return
 	}
@@ -77,7 +100,19 @@ func (c *Channel) dispatchUpdate(ctx context.Context, update *models.Update) {
 }
 
 func (c *Channel) handleCallback(ctx context.Context, cb *models.CallbackQuery) {
-	if cb.From.ID != c.ownerID {
+	if c.authorize != nil {
+		if _, ok := c.authorize(cb.From.ID); !ok {
+			_ = c.client.AnswerCallbackQuery(ctx, cb.ID)
+			if c.rejectUnauthorized != nil {
+				chatID := cb.From.ID
+				if cb.Message.Message != nil {
+					chatID = cb.Message.Message.Chat.ID
+				}
+				c.rejectUnauthorized(ctx, &cb.From, chatID)
+			}
+			return
+		}
+	} else if cb.From.ID != c.ownerID {
 		return
 	}
 	_ = c.client.AnswerCallbackQuery(ctx, cb.ID)
@@ -110,6 +145,7 @@ func (c *Channel) handleCallback(ctx context.Context, cb *models.CallbackQuery) 
 		Text:          cb.Data,
 		Reply:         c.newReplier(chatID),
 		EditMessageID: editID,
+		From:          senderOf(&cb.From),
 	})
 }
 

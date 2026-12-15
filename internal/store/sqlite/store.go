@@ -15,6 +15,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/store"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -70,6 +71,12 @@ func Open(dataDir string) (*Store, error) {
 
 func (s *Store) Path() string { return s.path }
 func (s *Store) DB() *sql.DB  { return s.db }
+
+// AccountsPersister exposes account rows on the main database so the
+// accounts.Manager (internal/accounts) survives redeploys and snapshots.
+func (s *Store) AccountsPersister() accounts.Persister {
+	return accounts.NewSQLitePersister(s.db)
+}
 
 func (s *Store) Close() error {
 	s.mu.Lock()
@@ -1042,4 +1049,3 @@ func (s *Store) DeleteSSHIdentity(id string) error {
 	s.touch()
 	return nil
 }
-

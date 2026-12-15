@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/mcp"
 	"github.com/gemechischala/awaki/internal/permission"
 	"github.com/gemechischala/awaki/internal/project"
@@ -20,12 +21,13 @@ import (
 
 // Source gathers live data from the running app for export.
 type Source struct {
-	Store     store.Store
-	Providers *providers.Store
-	MCP       *mcp.Store
-	Projects  *project.Manager
-	Scheduler *scheduler.Scheduler
-	PermStore *permission.Store
+	Store      store.Store
+	Providers  *providers.Store
+	MCP        *mcp.Store
+	Projects   *project.Manager
+	Scheduler  *scheduler.Scheduler
+	PermStore  *permission.Store
+	Accounts   *accounts.Store
 	AppVersion string
 }
 
@@ -269,6 +271,19 @@ func Export(src Source, sel Selection) ([]byte, Result, error) {
 			}
 			man.Counts[CatPermission] = 1
 			res.Counts[CatPermission] = 1
+		}
+	}
+
+	// --- accounts ---
+	if sel.Has(CatAccounts) && src.Accounts != nil {
+		data, err := src.Accounts.Snapshot()
+		if err != nil {
+			res.Warnings = append(res.Warnings, "accounts: "+err.Error())
+		} else if err := writeBytes("accounts.json", data); err != nil {
+			return nil, res, err
+		} else {
+			man.Counts[CatAccounts] = 1
+			res.Counts[CatAccounts] = 1
 		}
 	}
 

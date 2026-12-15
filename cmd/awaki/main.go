@@ -9,6 +9,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/channel/telegram"
 	"github.com/gemechischala/awaki/internal/config"
@@ -361,6 +362,28 @@ func buildEngine(ctx context.Context, cfg *config.Config, ch channel.Channel) (*
 		return nil
 	}
 
+	// rebuildFor resolves the LLM pair honoring a per-account model selection.
+	rebuildFor := func(selectedModelID string) error {
+		if selectedModelID == "" {
+			return rebuild()
+		}
+		m, p, err := provStore.ActivePairFor(selectedModelID)
+		if err != nil {
+			return rebuild() // fall back to global default
+		}
+		lp, err := providers.ToLLMProvider(p, m, cfg.LLM.Timeout)
+		if err != nil {
+			return rebuild()
+		}
+		labelRef = lp.Label
+		c := llm.NewClient(*lp, nil)
+		c.SetTools(reg.Definitions())
+		ag.SetClient(c)
+		chatMgr.SetLLM(c)
+		log.Info().Str("model", lp.Label).Msg("LLM reloaded for account selection")
+		return nil
+	}
+
 	// Project workspaces: zip binaries on Telegram, pointers in SQLite.
 	var blobs project.BlobStore = project.NewLocalBlobStore(filepath.Join(cfg.DataDir, "project-archives"))
 	if ss, ok := st.(*sqlstore.Store); ok && cfg.Telegram.StorageID != 0 && cfg.Telegram.Token != "" && storageAPI != nil {
@@ -417,6 +440,38 @@ func buildEngine(ctx context.Context, cfg *config.Config, ch channel.Channel) (*
 	}
 
 	permStore := permission.NewStore(cfg.DataDir)
+
+	// Accounts: who may talk to the bot (owner/admin/user). Seeded from
+	// TELEGRAM_OWNER_ID so the deployer is always authorized.
+	var acctMgr *accounts.Manager
+	if ss, ok := st.(*sqlstore.Store); ok {
+		if m, err := accounts.NewManager(ss.AccountsPersister()); err == nil {
+			acctMgr = m
+		} else {
+			log.Warn().Err(err).Msg("accounts manager init failed; single-owner mode")
+		}
+	}
+	if acctMgr != nil {
+		if err := acctMgr.SeedOwner(cfg.Telegram.OwnerID); err != nil {
+			log.Warn().Err(err).Msg("accounts owner seed failed")
+		}
+		// Multi-account gate + unauthorized notice. Developer contact = owner.
+		if tg, ok := ch.(*telegram.Channel); ok {
+			tg.SetAuthorizer(
+				func(userID int64) bool {
+					_, ok := acctMgr.Authorize(userID)
+					return ok
+				},
+				cfg.Telegram.OwnerID,
+				func(userID int64, username, displayName string) {
+					if _, claimed := acctMgr.ClaimByUsername(userID, username, displayName); claimed {
+						log.Info().Int64("user", userID).Str("username", username).Msg("accounts: pending @username account claimed")
+					}
+				},
+			)
+		}
+		log.Info().Int("accounts", len(acctMgr.List())).Msg("multi-account mode enabled")
+	}
 	return core.New(core.Params{
 		Channel:             ch,
 		Store:               st,
@@ -430,8 +485,11 @@ func buildEngine(ctx context.Context, cfg *config.Config, ch channel.Channel) (*
 		Tasks:               taskMgr,
 		PermStore:           permStore,
 		SSH:                 sshStore,
+		Accounts:            acctMgr,
+		OwnerID:             cfg.Telegram.OwnerID,
 		ProjectSyncInterval: cfg.Project.SyncInterval,
 		RebuildAgent:        rebuild,
+		RebuildAgentFor:     rebuildFor,
 	}), nil
 }
 

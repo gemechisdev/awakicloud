@@ -15,12 +15,17 @@ type PromptContext struct {
 	User          string
 	SkillsBlock   string // pre-formatted <available_skills> XML block
 	Timezone      *time.Location
+	// AccountBlock is an optional per-sender identity note (multi-account):
+	// tells the agent who it is currently serving and their role, so it never
+	// addresses a non-owner as the owner.
+	AccountBlock string
 }
 
 // SystemPrompt builds the full system prompt from modular sections.
 func SystemPrompt(ctx PromptContext) string {
 	sections := []string{
 		loadIdentityBlock(ctx.Soul, ctx.User),
+		buildAccountSection(ctx),
 		buildCoreIdentity(ctx),
 		buildSafetySection(),
 		buildToolStyleSection(),
@@ -275,7 +280,6 @@ func buildDockerSection() string {
 - If you configure something system-wide, document it in memory for re-setup`
 }
 
-
 func buildTelegramRichSection() string {
 	return "TELEGRAM RICH MESSAGES (Bot API 10.1-10.3): Replies are Rich Messages (~32,768 UTF-8 chars, up to 500 blocks). " +
 		"Prefer structured Markdown; the channel sends via sendRichMessage.\n\n" +
@@ -362,6 +366,15 @@ func buildAutonomySection() string {
 	return `You are autonomous. Figure things out. Use the OS.
 If you don't know how — search the web, read docs, experiment.
 Always tell the owner what you did and what you set up.`
+}
+
+// buildAccountSection renders the per-sender identity note when multi-account
+// mode is active. Empty in single-owner deployments so the prompt is unchanged.
+func buildAccountSection(ctx PromptContext) string {
+	if ctx.AccountBlock == "" {
+		return ""
+	}
+	return "<account>\n" + ctx.AccountBlock + "\n</account>"
 }
 
 func loadIdentityBlock(soul, user string) string {

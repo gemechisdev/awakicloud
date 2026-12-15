@@ -159,12 +159,13 @@ func (c *Channel) convertAndDispatch(ctx context.Context, msgs []*models.Message
 
 	// Default replier; commands always use this one (no thread on /help etc.).
 	var reply transport.Replier = c.newReplier(chatID)
+	from := senderOf(msgs[0].From)
 
 	// Slash commands: route to the command handler instead of the AI agent.
 	// Only plain text (no attachments) whose first word is a registered
 	// command qualifies; /cancel, /skip and unknown text fall through.
 	if len(msgs) == 1 && len(attachments) == 0 && isRegisteredCommand(text) {
-		c.handleCommand(ctx, chatID, reply, text)
+		c.handleCommand(ctx, chatID, reply, text, from)
 		return
 	}
 
@@ -182,6 +183,7 @@ func (c *Channel) convertAndDispatch(ctx context.Context, msgs []*models.Message
 		Text:        text,
 		Attachments: attachments,
 		Reply:       reply,
+		From:        from,
 	})
 }
 

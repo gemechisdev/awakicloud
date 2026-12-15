@@ -2,13 +2,16 @@ package telegram
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/channel/telegram/client"
+	"github.com/gemechischala/awaki/internal/channel/telegram/rich"
 	"github.com/gemechischala/awaki/internal/transport"
 
 	"github.com/go-telegram/bot/models"
@@ -22,8 +25,20 @@ type Channel struct {
 	handler channel.Handler
 	onReady func() // optional; called once, right before getUpdates starts
 
+	// authorize optionally replaces the single-owner gate. ok=false sends
+	// the unauthorized notice (rejectUnauthorized) instead of processing.
+	authorize func(userID int64) (struct{}, bool)
+	// rejectUnauthorized renders the "not authorized" notice with buttons.
+	rejectUnauthorized func(ctx context.Context, from *models.User, chatID int64)
+	// onFirstContact fires for every incoming message sender before the
+	// auth check, so pending @username accounts can claim themselves.
+	onFirstContact func(userID int64, username, displayName string)
+
 	mu          sync.Mutex
 	mediaGroups map[string]*mediaGroupBuffer
+
+	// unauthorized rate limiting: user id → last notice time
+	lastNotice map[int64]time.Time
 
 	// msgSerial keeps ordinary (non-command, non-callback) messages in order
 	// while commands and button taps run concurrently on other workers.
@@ -73,6 +88,66 @@ func New(token string, ownerID int64) (*Channel, error) {
 // and immediately before long-polling begins. Use it to flip /ready so the
 // platform only retires the previous instance when this one can take over.
 func (c *Channel) SetOnReady(fn func()) { c.onReady = fn }
+
+// SetAuthorizer replaces the single-owner gate with an accounts lookup.
+// When installed, senders who fail the check get a friendly notice with a
+// contact button instead of being silently dropped. Rate limited per user.
+func (c *Channel) SetAuthorizer(lookup func(userID int64) (authorized bool),
+	developerID int64,
+	onFirstContact func(userID int64, username, displayName string)) {
+	c.lastNotice = make(map[int64]time.Time)
+	c.authorize = func(userID int64) (struct{}, bool) {
+		var s struct{}
+		return s, lookup(userID)
+	}
+	c.onFirstContact = onFirstContact
+	c.rejectUnauthorized = func(ctx context.Context, from *models.User, chatID int64) {
+		c.sendUnauthorizedNotice(ctx, from, chatID, developerID)
+	}
+}
+
+// noticeCooldown keeps the notice to at most one per user per 5 minutes.
+const noticeCooldown = 5 * time.Minute
+
+func (c *Channel) sendUnauthorizedNotice(ctx context.Context, from *models.User, chatID, developerID int64) {
+	c.mu.Lock()
+	if c.lastNotice == nil {
+		c.lastNotice = make(map[int64]time.Time)
+	}
+	if time.Since(c.lastNotice[from.ID]) < noticeCooldown {
+		c.mu.Unlock()
+		log.Debug().Int64("user", from.ID).Msg("unauthorized notice suppressed (cooldown)")
+		return
+	}
+	c.lastNotice[from.ID] = time.Now()
+	c.mu.Unlock()
+
+	name := ""
+	if from != nil {
+		name = strings.TrimSpace(from.FirstName + " " + from.LastName)
+	}
+	greeting := ""
+	if name != "" {
+		greeting = "Hi " + name + "! "
+	}
+	text := greeting + "you are not authorized to use this bot yet.\n\n" +
+		"Access is by invitation — ask the developer to add your Telegram account, then send any message to continue."
+
+	var b strings.Builder
+	if text != "" {
+		b.WriteString("<p>" + rich.EscapeHTML(text) + "</p>")
+	}
+	devURL := fmt.Sprintf("tg://user?id=%d", developerID)
+	b.WriteString(rich.ButtonRow([]map[string]string{
+		{"type": "url", "style": "primary", "url": devURL, "label": "🛠 Contact developer"},
+	}, "center"))
+	if _, err := c.client.SendRichMessage(ctx, chatID, "html", b.String(), false, false); err != nil {
+		log.Warn().Err(err).Msg("unauthorized notice send failed")
+	}
+	if from != nil {
+		log.Info().Int64("user", from.ID).Str("username", from.Username).Msg("unauthorized sender notice sent")
+	}
+}
 
 // SetLargeDownload installs the MTProto download bridge so user-sent files
 // (Bot API file_ids) can be fetched beyond the 20 MB Bot API limit.

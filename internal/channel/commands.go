@@ -7,6 +7,10 @@ import "strings"
 type CommandSpec struct {
 	// Slash is the Telegram command without leading slash, e.g. "start".
 	Slash string
+	// Aliases are alternative slash forms that route to the same Cmd.
+	// The first alias is shown in /help as "(alias: /x)". Primary commands
+	// favor shorter, natural names (e.g. /addaccount with /account_add alias).
+	Aliases []string
 	// Cmd is the engine constant (CmdStart, …). Empty = handled only in channel layer.
 	Cmd string
 	// Description is the short Telegram menu description (max ~40 chars ideal).
@@ -66,16 +70,23 @@ var Commands = []CommandSpec{
 	{Slash: "export_chat", Cmd: CmdExportChat, Description: "Export this chat", Help: "[md|full|zip] — export the current chat as a file", Menu: true},
 	{Slash: "export", Cmd: CmdExport, Description: "Export data (selective ZIP)", Help: "export providers, MCP, skills, … as a ZIP", Menu: true},
 	{Slash: "import", Cmd: CmdImport, Description: "Import data from ZIP", Help: "import an awaki-export ZIP (selective)", Menu: true},
+
+	{Slash: "addaccount", Aliases: []string{"account_add"}, Cmd: CmdAccountAdd, Description: "Authorize a user", Help: "<user_id|@username> [admin|user] — authorize a Telegram account", Menu: true},
+	{Slash: "accounts", Cmd: CmdAccounts, Description: "Manage authorized users", Help: "list / manage authorized accounts (roles, disable, remove)", Menu: true},
+	{Slash: "delaccount", Aliases: []string{"account_remove"}, Cmd: CmdAccountRemove, Description: "Remove an authorized user", Help: "<user_id|@username> — revoke access", Menu: true},
 }
 
-// CommandMap builds "/slash" → engine Cmd name for routing.
+// CommandMap builds "/slash" and every alias → engine Cmd name for routing.
 func CommandMap() map[string]string {
-	m := make(map[string]string, len(Commands))
+	m := make(map[string]string, len(Commands)*2)
 	for _, c := range Commands {
 		if c.Cmd == "" {
 			continue
 		}
 		m["/"+c.Slash] = c.Cmd
+		for _, a := range c.Aliases {
+			m["/"+a] = c.Cmd
+		}
 	}
 	return m
 }
@@ -126,4 +137,3 @@ func HelpText() string {
 	b.WriteString("**One-shot plan:** `/plan <task>`\n")
 	return strings.TrimSpace(b.String())
 }
-

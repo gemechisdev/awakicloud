@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/filemgr"
 	"github.com/gemechischala/awaki/internal/providers"
@@ -76,6 +77,9 @@ func (e *Engine) handleUICallback(ctx context.Context, msg channel.Message) bool
 		if strings.HasPrefix(w.Kind, "files_") {
 			return e.wizardFiles(ctx, msg, w, text)
 		}
+		if w.Kind == "add_account" {
+			return e.wizardAddAccount(ctx, msg, w, text)
+		}
 		if w.Kind == "import" && w.Step == "wait_file" && len(msg.Attachments) > 0 {
 			return e.tryImportAttachment(ctx, msg)
 		}
@@ -83,6 +87,9 @@ func (e *Engine) handleUICallback(ctx context.Context, msg channel.Message) bool
 	}
 
 	if strings.HasPrefix(text, "ui:") {
+		if strings.HasPrefix(text, "ui:acct") {
+			return e.routeAccounts(ctx, msg, text)
+		}
 		return e.routeUI(ctx, msg, text)
 	}
 	// legacy provider callbacks
@@ -403,6 +410,9 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 		}
 	case "prvdelc":
 		if len(parts) >= 3 {
+			if e.requireAdmin(ctx, msg) {
+				return true
+			}
 			e.uiConfirmDeleteProvider(ctx, msg, parts[2])
 		}
 	case "prvdel":
@@ -435,6 +445,19 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 	case "mdlsel":
 		if len(parts) >= 3 {
 			id := parts[2]
+			// Per-account selection when multi-account mode is on: picks are
+			// stored on the account row and resolved via ActivePairFor.
+			if a, ok := e.accountOf(msg); ok && e.accounts != nil && a.Role != accounts.RoleOwner {
+				if err := e.accounts.SetSelectedModel(a.UserID, id); err != nil {
+					_ = msg.Reply.SendText(ctx, err.Error())
+				} else if err := e.reloadLLMFor(a.SelectedModelID); err != nil {
+					_ = msg.Reply.SendText(ctx, "Selected but reload failed: "+err.Error())
+				} else if m, _, err := e.providers.ActivePairFor(id); err == nil {
+					_ = msg.Reply.SendText(ctx, "🟢 Your model: "+m.DisplayName)
+				}
+				e.uiModelDetail(ctx, msg, id)
+				return true
+			}
 			if err := e.providers.SetActiveModel(id); err != nil {
 				_ = msg.Reply.SendText(ctx, err.Error())
 			} else if err := e.reloadLLM(); err != nil {
@@ -465,10 +488,16 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 		}
 	case "mdldelc":
 		if len(parts) >= 3 {
+			if e.requireAdmin(ctx, msg) {
+				return true
+			}
 			e.uiConfirmDeleteModel(ctx, msg, parts[2])
 		}
 	case "mdldel":
 		if len(parts) >= 3 {
+			if e.requireAdmin(ctx, msg) {
+				return true
+			}
 			id := parts[2]
 			m, _ := e.providers.GetModel(id)
 			pid := m.ProviderID

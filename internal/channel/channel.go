@@ -44,6 +44,9 @@ const (
 	CmdExportChat     = "export_chat"
 	CmdImport         = "import"
 	CmdFiles          = "files"
+	CmdAccounts       = "accounts"
+	CmdAccountAdd     = "account_add"
+	CmdAccountRemove  = "account_remove"
 )
 
 type Command struct {
@@ -61,12 +64,21 @@ type CommandResult struct {
 	Error   error
 }
 
+// Sender is who sent a message. Populated by the channel layer so the
+// engine can authorize and personalize without touching Telegram types.
+type Sender struct {
+	ID          int64
+	Username    string // without @
+	DisplayName string
+}
+
 type Message struct {
 	Text          string
 	Attachments   []transport.Attachment
 	Command       *Command
 	Reply         transport.Replier
-	EditMessageID int // if set, UI keyboards should edit this Telegram message
+	EditMessageID int     // if set, UI keyboards should edit this Telegram message
+	From          *Sender // nil for synthetic/hook-originated messages
 
 	// QuotedText is the text the user replied-to or quoted in this message,
 	// rendered as a block. Populated by the channel layer from Telegram's

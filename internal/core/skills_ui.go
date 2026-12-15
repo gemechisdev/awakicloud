@@ -63,6 +63,9 @@ func (e *Engine) cmdSkills(ctx context.Context, msg channel.Message) {
 			_ = msg.Reply.SendText(ctx, "Usage: /skills remove <name>")
 			return
 		}
+		if e.requireAdmin(ctx, msg) {
+			return
+		}
 		mgr := e.skillMgr()
 		if mgr == nil {
 			_ = msg.Reply.SendText(ctx, "Skills not available.")

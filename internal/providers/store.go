@@ -269,7 +269,6 @@ func (s *Store) ImportConfig(incoming ConfigFile, overwrite bool) (providersAdde
 	return providersAdded, modelsAdded, nil
 }
 
-
 // --- Providers CRUD ---
 
 func (s *Store) ListProviders() []Provider {
@@ -596,6 +595,57 @@ func (s *Store) ResolveImageGen() (Model, Provider, error) {
 // ActivePair returns the active model and its provider.
 func (s *Store) ActivePair() (Model, Provider, error) {
 	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.cfg.ActiveModelID == "" {
+		return Model{}, Provider{}, fmt.Errorf("no active model — use /providers to add one and /models to select")
+	}
+	var m Model
+	found := false
+	for _, x := range s.cfg.Models {
+		if x.ID == s.cfg.ActiveModelID {
+			m = x
+			found = true
+			break
+		}
+	}
+	if !found {
+		return Model{}, Provider{}, fmt.Errorf("active model %q missing", s.cfg.ActiveModelID)
+	}
+	for _, p := range s.cfg.Providers {
+		if p.ID == m.ProviderID {
+			return m, p, nil
+		}
+	}
+	return Model{}, Provider{}, fmt.Errorf("provider %q for active model not found", m.ProviderID)
+}
+
+// ActivePairFor resolves the model for a specific account: the account's own
+// selection when set (and still present), otherwise the global default.
+// Used when multi-account mode passes a user context into agent runs.
+func (s *Store) ActivePairFor(selectedModelID string) (Model, Provider, error) {
+	if selectedModelID != "" {
+		s.mu.RLock()
+		var m Model
+		found := false
+		for _, x := range s.cfg.Models {
+			if x.ID == selectedModelID {
+				m = x
+				found = true
+				break
+			}
+		}
+		if found {
+			for _, p := range s.cfg.Providers {
+				if p.ID == m.ProviderID {
+					return m, p, nil
+				}
+			}
+		}
+		s.mu.RUnlock()
+		// fall through to global default if the pick vanished
+	} else {
+		s.mu.RLock()
+	}
 	defer s.mu.RUnlock()
 	if s.cfg.ActiveModelID == "" {
 		return Model{}, Provider{}, fmt.Errorf("no active model — use /providers to add one and /models to select")

@@ -22,6 +22,7 @@ const (
 	CatIdentity   = "identity"
 	CatSchedules  = "schedules"
 	CatPermission = "permission_modes"
+	CatAccounts   = "accounts"
 )
 
 // AllCategories is the ordered list shown in UIs.
@@ -33,6 +34,7 @@ var AllCategories = []string{
 	CatMemory,
 	CatSchedules,
 	CatPermission,
+	CatAccounts,
 	CatProjects,
 	CatChats,
 }
@@ -58,6 +60,8 @@ func CategoryLabel(c string) string {
 		return "Schedules"
 	case CatPermission:
 		return "Permission modes"
+	case CatAccounts:
+		return "Accounts"
 	default:
 		return c
 	}
@@ -65,15 +69,15 @@ func CategoryLabel(c string) string {
 
 // Manifest is the root descriptor written as manifest.json inside the ZIP.
 type Manifest struct {
-	Format     string            `json:"format"`
-	Version    int               `json:"version"`
-	CreatedAt  time.Time         `json:"created_at"`
-	AppVersion string            `json:"app_version,omitempty"`
-	Categories []string          `json:"categories"` // included top-level categories
+	Format     string              `json:"format"`
+	Version    int                 `json:"version"`
+	CreatedAt  time.Time           `json:"created_at"`
+	AppVersion string              `json:"app_version,omitempty"`
+	Categories []string            `json:"categories"`      // included top-level categories
 	Items      map[string][]string `json:"items,omitempty"` // optional name/id filters per category
-	Counts     map[string]int    `json:"counts,omitempty"`
-	HasSecrets bool              `json:"has_secrets"`
-	Notes      string            `json:"notes,omitempty"`
+	Counts     map[string]int      `json:"counts,omitempty"`
+	HasSecrets bool                `json:"has_secrets"`
+	Notes      string              `json:"notes,omitempty"`
 }
 
 // Selection describes what the operator wants to export or import.
@@ -109,8 +113,8 @@ func (s Selection) ItemFilter(cat string) map[string]bool {
 
 // ChatExport is one chat with its turns (messages) for archive.
 type ChatExport struct {
-	Meta     any       `json:"meta"` // store.Chat without persister
-	Messages []any     `json:"messages"`
+	Meta     any   `json:"meta"` // store.Chat without persister
+	Messages []any `json:"messages"`
 }
 
 // ProjectExport holds metadata + optional workspace zip bytes (stored as sibling file).
