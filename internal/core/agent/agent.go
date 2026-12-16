@@ -14,18 +14,18 @@ import (
 )
 
 type Agent struct {
-	client       llm.LLM
-	instructions func() string
+	client              llm.LLM
+	instructions        func() string
 	instructionOverride func() string // per-run override (e.g. per-sender prompt note)
-	registry     *tools.Registry
-	localTools   map[string]toolTypes.Tool
-	taskPlan     *system.TaskPlan
-	loopDetector *hook.LoopDetector
-	beforeHooks  []hook.BeforeIterationFunc
-	afterHooks   []hook.AfterIterationFunc
-	sink         transport.Sink
-	subMu        sync.Mutex      // serializes sub-agent client tool swaps
-	runPermMode  permission.Mode // set for the duration of Run
+	registry            *tools.Registry
+	localTools          map[string]toolTypes.Tool
+	taskPlan            *system.TaskPlan
+	loopDetector        *hook.LoopDetector
+	beforeHooks         []hook.BeforeIterationFunc
+	afterHooks          []hook.AfterIterationFunc
+	sink                transport.Sink
+	subMu               sync.Mutex      // serializes sub-agent client tool swaps
+	runPermMode         permission.Mode // set for the duration of Run
 }
 
 func New(client llm.LLM, instructions func() string, registry *tools.Registry) *Agent {

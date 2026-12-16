@@ -87,7 +87,9 @@ func (e *Engine) handleUICallback(ctx context.Context, msg channel.Message) bool
 	}
 
 	if strings.HasPrefix(text, "ui:") {
-		if strings.HasPrefix(text, "ui:acct") {
+		// "ui:acc..." covers both "ui:accounts" (list screen) and "ui:acct:..."
+		// (per-account detail/role/disable/remove). Both are accounts routes.
+		if strings.HasPrefix(text, "ui:acc") {
 			return e.routeAccounts(ctx, msg, text)
 		}
 		return e.routeUI(ctx, msg, text)

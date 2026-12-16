@@ -75,20 +75,17 @@ func settingsKeyboard() channel.KeyboardMessage {
 	return channel.KeyboardMessage{
 		Text: "⚙️ Settings\n\nConfigure AI providers, models, and agent identity.",
 		Rows: [][]channel.Button{
+			// 2-per-row, grouped by related actions.
+			{{Text: "🔌 Manage AI Providers", CallbackData: "ui:providers:0"}, {Text: "🧠 Models (all)", CallbackData: "ui:models:0"}},
+			{{Text: "🧩 MCP Servers", CallbackData: "ui:mcp"}, {Text: "📚 Agent Skills", CallbackData: "ui:skills"}},
+			{{Text: "🛡️ Permission mode", CallbackData: "ui:mode"}, {Text: "👥 Accounts", CallbackData: "ui:accounts"}},
 			{{Text: "📁 Projects", CallbackData: "ui:projects"}, {Text: "📂 Files", CallbackData: "files:d:0"}},
-			{{Text: "🔌 Manage AI Providers", CallbackData: "ui:providers:0"}},
-			{{Text: "🧩 MCP Servers", CallbackData: "ui:mcp"}},
-			{{Text: "📚 Agent Skills", CallbackData: "ui:skills"}},
-			{{Text: "🧠 Models (all)", CallbackData: "ui:models:0"}},
-			{{Text: "🛡️ Permission mode", CallbackData: "ui:mode"}},
-			{{Text: "⏰ Schedules / reminders", CallbackData: "ui:schedules"}},
-			{{Text: "🔑 SSH / Git credentials", CallbackData: "ui:ssh"}},
-			{{Text: "👥 Accounts", CallbackData: "ui:accounts"}},
+			{{Text: "⏰ Schedules / reminders", CallbackData: "ui:schedules"}, {Text: "🔑 SSH / Git credentials", CallbackData: "ui:ssh"}},
 			{{Text: "🧬 Soul", CallbackData: "ui:soul"}, {Text: "🧠 Memory", CallbackData: "ui:memory"}},
 			{{Text: "📤 Export data", CallbackData: "ui:export"}, {Text: "📥 Import data", CallbackData: "ui:import"}},
 			{{Text: "⬅ Home", CallbackData: "ui:home"}},
 		},
-		RowTitles: map[int]string{0: "Workspace", 1: "AI & tools", 5: "Automation & access", 8: "Agent identity", 9: "Data", 10: "Go to"},
+		RowTitles: map[int]string{0: "AI & tools", 2: "Access & permissions", 3: "Workspace", 4: "Automation & credentials", 5: "Agent identity", 6: "Data", 7: "Go to"},
 	}
 }
 
