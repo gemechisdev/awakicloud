@@ -186,7 +186,7 @@ func projectStats(m project.Meta) string {
 // ---------------------------------------------------------------------------
 
 func (e *Engine) uiProjects(ctx context.Context, msg channel.Message, page int) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if e.projects == nil {
 		_ = msg.Reply.SendText(ctx, "Projects are not available.")
 		return
@@ -271,7 +271,7 @@ func (e *Engine) currentProjectSlug() string {
 // ---------------------------------------------------------------------------
 
 func (e *Engine) uiProjectDetail(ctx context.Context, msg channel.Message, slug, banner string) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if e.projects == nil {
 		_ = msg.Reply.SendText(ctx, "Projects are not available.")
 		return
@@ -387,7 +387,7 @@ func (e *Engine) startNewProjectWizard(ctx context.Context, msg channel.Message,
 		_ = msg.Reply.SendText(ctx, "Projects are not available.")
 		return
 	}
-	e.ui.set(&uiWizard{Kind: "new_project", Step: "name", Draft: map[string]string{"then": then, "ref": ref}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "new_project", Step: "name", Draft: map[string]string{"then": then, "ref": ref}})
 	back := cb("projects", "0")
 	switch then {
 	case "chat":
@@ -405,7 +405,7 @@ func (e *Engine) createProject(ctx context.Context, msg channel.Message, name, t
 	name = strings.TrimSpace(strings.Join(strings.Fields(name), " "))
 	if name == "" || len([]rune(name)) > 60 {
 		_ = msg.Reply.SendText(ctx, "Please send a name between 1 and 60 characters.")
-		e.ui.set(&uiWizard{Kind: "new_project", Step: "name", Draft: map[string]string{"then": then, "ref": ref}})
+		e.ui.set(wizKey(msg), &uiWizard{Kind: "new_project", Step: "name", Draft: map[string]string{"then": then, "ref": ref}})
 		return
 	}
 	if e.refuseIfBusy(ctx, msg) {
@@ -450,7 +450,7 @@ func (e *Engine) createProject(ctx context.Context, msg channel.Message, name, t
 }
 
 func (e *Engine) startRenameProjectWizard(ctx context.Context, msg channel.Message, slug string) {
-	e.ui.set(&uiWizard{Kind: "rename_project", Step: "name", Draft: map[string]string{"slug": slug}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "rename_project", Step: "name", Draft: map[string]string{"slug": slug}})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "✏ **Rename project** " + code(slug) + "\n\nSend the new display name. The slug and files stay the same, so chats keep working.",
 		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: cb("pd", slug)}}},

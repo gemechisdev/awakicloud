@@ -87,7 +87,7 @@ func (e *Engine) cmdMCPDetail(ctx context.Context, msg channel.Message, name str
 }
 
 func (e *Engine) uiStartAddMCP(ctx context.Context, msg channel.Message) {
-	e.ui.set(&uiWizard{Kind: "mcp_add", Step: "name", Draft: map[string]string{}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "mcp_add", Step: "name", Draft: map[string]string{}})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "🔌 Add MCP server\n\nStep 1/4 — Name\n\nSend a short name (e.g. filesystem, github, linear).",
 		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:mcp"}}},
@@ -102,8 +102,8 @@ func (e *Engine) wizardAddMCP(ctx context.Context, msg channel.Message, w *uiWiz
 			_ = msg.Reply.SendText(ctx, "Name required.")
 			return true
 		}
-		e.ui.setDraft("name", text)
-		e.ui.setStep("transport")
+		e.ui.setDraft(wizKey(msg), "name", text)
+		e.ui.setStep(wizKey(msg), "transport")
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "Step 2/4 — Transport\n\nChoose how to reach the server:",
 			Rows: [][]channel.Button{
@@ -121,11 +121,11 @@ func (e *Engine) wizardAddMCP(ctx context.Context, msg channel.Message, w *uiWiz
 			return true
 		}
 		parts := strings.Fields(text)
-		e.ui.setDraft("command", parts[0])
+		e.ui.setDraft(wizKey(msg), "command", parts[0])
 		if len(parts) > 1 {
-			e.ui.setDraft("args", strings.Join(parts[1:], "\x00"))
+			e.ui.setDraft(wizKey(msg), "args", strings.Join(parts[1:], "\x00"))
 		}
-		e.ui.setStep("auth")
+		e.ui.setStep(wizKey(msg), "auth")
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "Step 4/4 — Auth (optional)\n\nSend env KEY=VALUE pairs, one per line (e.g. GITHUB_PERSONAL_ACCESS_TOKEN=ghp_…),\nor send /skip if none.",
 			Rows: [][]channel.Button{
@@ -139,8 +139,8 @@ func (e *Engine) wizardAddMCP(ctx context.Context, msg channel.Message, w *uiWiz
 			_ = msg.Reply.SendText(ctx, "Send a full URL, e.g. https://mcp.example.com/mcp")
 			return true
 		}
-		e.ui.setDraft("url", text)
-		e.ui.setStep("auth")
+		e.ui.setDraft(wizKey(msg), "url", text)
+		e.ui.setStep(wizKey(msg), "auth")
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "Step 4/4 — Auth (optional)\n\n• Send a Bearer token / API key, or header lines like:\n  Authorization: Bearer sk-…\n• Or tap 🔐 Authorize to use OAuth (browser login)\n• Or /skip / ⏭ if no auth is needed",
 			Rows: [][]channel.Button{
@@ -158,7 +158,7 @@ func (e *Engine) wizardAddMCP(ctx context.Context, msg channel.Message, w *uiWiz
 }
 
 func (e *Engine) finishMCPAdd(ctx context.Context, msg channel.Message, authText string) {
-	w := e.ui.get()
+	w := e.ui.get(wizKey(msg))
 	if w == nil || w.Kind != "mcp_add" {
 		return
 	}
@@ -182,7 +182,7 @@ func (e *Engine) finishMCPAdd(ctx context.Context, msg channel.Message, authText
 			srv.Headers = parseHeaderOrToken(authText)
 		}
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if e.mcp == nil {
 		_ = msg.Reply.SendText(ctx, "MCP not available.")
 		return
@@ -250,7 +250,7 @@ func (e *Engine) startMCPOAuth(ctx context.Context, msg channel.Message, name st
 		_ = msg.Reply.SendText(ctx, "Authorize failed: "+err.Error())
 		return
 	}
-	e.ui.set(&uiWizard{Kind: "mcp_oauth", Step: "code", Draft: map[string]string{"name": name}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "mcp_oauth", Step: "code", Draft: map[string]string{"name": name}})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "🔐 Authorize «" + name + "»\n\n" +
 			"1. Open this link (or tap the button):\n" + authURL + "\n\n" +
@@ -271,7 +271,7 @@ func (e *Engine) wizardMCPOAuth(ctx context.Context, msg channel.Message, w *uiW
 		_ = msg.Reply.SendText(ctx, "Paste the redirect URL or authorization code.")
 		return true
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if err := e.mcp.CompleteOAuth(ctx, name, text); err != nil {
 		_ = msg.Reply.SendText(ctx, "Token exchange failed: "+err.Error())
 		e.cmdMCPDetail(ctx, msg, name)
@@ -285,7 +285,7 @@ func (e *Engine) wizardMCPOAuth(ctx context.Context, msg channel.Message, w *uiW
 // finishMCPAddThenOAuth saves the server from the add wizard without a key,
 // then immediately starts the OAuth browser flow.
 func (e *Engine) finishMCPAddThenOAuth(ctx context.Context, msg channel.Message) {
-	w := e.ui.get()
+	w := e.ui.get(wizKey(msg))
 	if w == nil || w.Kind != "mcp_add" {
 		_ = msg.Reply.SendText(ctx, "No active add wizard.")
 		return
@@ -300,7 +300,7 @@ func (e *Engine) finishMCPAddThenOAuth(ctx context.Context, msg channel.Message)
 		return
 	}
 	srv := mcp.Server{Name: name, Type: typ, URL: w.Draft["url"]}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if e.mcp == nil {
 		_ = msg.Reply.SendText(ctx, "MCP not available.")
 		return
@@ -323,7 +323,7 @@ func (e *Engine) startMCPUpdateKey(ctx context.Context, msg channel.Message, nam
 		_ = msg.Reply.SendText(ctx, "Server not found: "+name)
 		return
 	}
-	e.ui.set(&uiWizard{Kind: "mcp_key", Step: "value", Draft: map[string]string{"name": name, "type": srv.Transport()}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "mcp_key", Step: "value", Draft: map[string]string{"name": name, "type": srv.Transport()}})
 	hint := "Send a Bearer token / API key, or header lines (Authorization: Bearer …).\n\nSend /clear to remove stored keys/headers."
 	if srv.Transport() == mcp.TransportStdio {
 		hint = "Send env KEY=VALUE pairs, one per line.\n\nSend /clear to remove stored env vars."
@@ -344,13 +344,13 @@ func (e *Engine) wizardMCPUpdateKey(ctx context.Context, msg channel.Message, w 
 		return true
 	}
 	if e.mcp == nil {
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		_ = msg.Reply.SendText(ctx, "MCP not available.")
 		return true
 	}
 	srv, ok, err := e.mcp.Store().Get(name)
 	if err != nil || !ok {
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		_ = msg.Reply.SendText(ctx, "Server not found: "+name)
 		return true
 	}
@@ -362,7 +362,7 @@ func (e *Engine) wizardMCPUpdateKey(ctx context.Context, msg channel.Message, w 
 	} else {
 		srv.Headers = parseHeaderOrToken(text)
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if err := e.mcp.Add(srv); err != nil {
 		_ = msg.Reply.SendText(ctx, "Update failed: "+err.Error())
 		return true

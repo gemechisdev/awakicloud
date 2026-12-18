@@ -156,7 +156,7 @@ func (e *Engine) uiConfirmDeleteProvider(ctx context.Context, msg channel.Messag
 }
 
 func (e *Engine) uiStartAddProvider(ctx context.Context, msg channel.Message) {
-	e.ui.set(&uiWizard{Kind: "add_provider", Step: "name", Draft: map[string]string{}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "add_provider", Step: "name", Draft: map[string]string{}})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "➕ Add Provider — step 1/4\n\nSend the provider display name.\nExample: OpenRouter",
 		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:providers:0"}}},
@@ -194,7 +194,7 @@ func (e *Engine) uiEditProviderField(ctx context.Context, msg channel.Message, i
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: "Select API protocol:", Rows: rows})
 		return
 	}
-	e.ui.set(&uiWizard{Kind: "edit_provider", Step: field, ProviderID: id, Field: field, Draft: map[string]string{}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "edit_provider", Step: field, ProviderID: id, Field: field, Draft: map[string]string{}})
 	prompt := map[string]string{
 		"name": "Send the new provider name.", "base_url": "Send the new base URL.",
 		"api_key": "Send the new API key (stored securely, never logged in full).",
@@ -275,7 +275,7 @@ func (e *Engine) uiStartAddModel(ctx context.Context, msg channel.Message, provi
 		_ = msg.Reply.SendText(ctx, "Provider not found.")
 		return
 	}
-	e.ui.set(&uiWizard{Kind: "add_model", Step: "model_id", ProviderID: providerID, Draft: map[string]string{}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "add_model", Step: "model_id", ProviderID: providerID, Draft: map[string]string{}})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "➕ Add Model — step 1/3\n\nSend the wire model ID the API expects.\nExample: anthropic/claude-sonnet-4.6",
 		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:prv:" + providerID}}},
@@ -334,7 +334,7 @@ func (e *Engine) uiAllModels(ctx context.Context, msg channel.Message, page int)
 }
 
 func (e *Engine) uiEditModelField(ctx context.Context, msg channel.Message, id, field string) {
-	e.ui.set(&uiWizard{Kind: "edit_model", Step: field, ModelID: id, Field: field, Draft: map[string]string{}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "edit_model", Step: field, ModelID: id, Field: field, Draft: map[string]string{}})
 	prompts := map[string]string{
 		"display": "Send the new display name.", "model_id": "Send the new wire model ID.",
 		"context": "Send context window size as a number (e.g. 250000).",

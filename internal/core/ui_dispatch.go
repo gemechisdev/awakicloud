@@ -54,8 +54,8 @@ func (e *Engine) handleUICallback(ctx context.Context, msg channel.Message) bool
 		e.uiProjects(ctx, msg, 0)
 		return true
 	case "/cancel", "cancel":
-		if e.ui.get() != nil {
-			e.ui.clear()
+		if e.ui.get(wizKey(msg)) != nil {
+			e.ui.clear(wizKey(msg))
 			_ = msg.Reply.SendText(ctx, "Cancelled.")
 			e.uiHome(ctx, msg)
 			return true
@@ -67,11 +67,11 @@ func (e *Engine) handleUICallback(ctx context.Context, msg channel.Message) bool
 	// path handle it instead of swallowing the message as empty wizard text.
 	// An inline "ui:" tap must never be parsed as free-text wizard input —
 	// otherwise a stale/mistyped button could answer the current step.
-	if w := e.ui.get(); w != nil && !strings.HasPrefix(text, "/") &&
+	if w := e.ui.get(wizKey(msg)); w != nil && !strings.HasPrefix(text, "/") &&
 		!strings.HasPrefix(text, "ui:") && !strings.HasPrefix(text, "prv:") && !strings.HasPrefix(text, "mdl:") {
 		if strings.HasPrefix(text, "/") && text != "/cancel" {
 			// allow other slash commands to break out
-			e.ui.clear()
+			e.ui.clear(wizKey(msg))
 			return false
 		}
 		if strings.HasPrefix(w.Kind, "files_") {
@@ -242,7 +242,7 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 		}
 		e.uiNewSchedule(ctx, msg, mode)
 	case "schedules":
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		e.uiSchedulesBoard(ctx, msg)
 	case "sched":
 		if len(parts) >= 3 {
@@ -318,6 +318,9 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 			e.cmdSkillView(ctx, msg, strings.Join(parts[2:], ":"))
 		}
 	case "skillrem":
+		if e.requireAdmin(ctx, msg) {
+			return true
+		}
 		if len(parts) >= 3 && e.store != nil {
 			name := strings.Join(parts[2:], ":")
 			_ = e.store.DeleteSkill(name)
@@ -341,6 +344,9 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 			e.cmdMCPDetail(ctx, msg, parts[2])
 		}
 	case "mcprem":
+		if e.requireAdmin(ctx, msg) {
+			return true
+		}
 		if len(parts) >= 3 && e.mcp != nil {
 			_ = e.mcp.Remove(parts[2])
 			_ = msg.Reply.SendText(ctx, "Removed: "+parts[2])
@@ -349,15 +355,15 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 	case "mcptrans":
 		if len(parts) >= 3 {
 			typ := parts[2]
-			e.ui.setDraft("type", typ)
+			e.ui.setDraft(wizKey(msg), "type", typ)
 			if typ == "stdio" {
-				e.ui.setStep("command")
+				e.ui.setStep(wizKey(msg), "command")
 				e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 					Text: "Step 3/4 — Command\n\nSend the executable and args, e.g.\nnpx -y @modelcontextprotocol/server-filesystem /data",
 					Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:mcp"}}},
 				})
 			} else {
-				e.ui.setStep("url")
+				e.ui.setStep(wizKey(msg), "url")
 				e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 					Text: "Step 3/4 — URL\n\nSend the MCP endpoint URL, e.g.\nhttps://mcp.linear.app/mcp",
 					Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:mcp"}}},
@@ -391,7 +397,7 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 		e.uiStartAddProvider(ctx, msg)
 	case "prv":
 		if len(parts) >= 3 {
-			e.ui.clear()
+			e.ui.clear(wizKey(msg))
 			e.uiProviderDetail(ctx, msg, parts[2], 0)
 		}
 	case "prvpage":
@@ -418,6 +424,9 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 			e.uiConfirmDeleteProvider(ctx, msg, parts[2])
 		}
 	case "prvdel":
+		if e.requireAdmin(ctx, msg) {
+			return true
+		}
 		if len(parts) >= 3 {
 			id := parts[2]
 			if err := e.providers.DeleteProvider(id); err != nil {
@@ -452,9 +461,11 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 			if a, ok := e.accountOf(msg); ok && e.accounts != nil && a.Role != accounts.RoleOwner {
 				if err := e.accounts.SetSelectedModel(a.UserID, id); err != nil {
 					_ = msg.Reply.SendText(ctx, err.Error())
-				} else if err := e.reloadLLMFor(a.SelectedModelID); err != nil {
-					_ = msg.Reply.SendText(ctx, "Selected but reload failed: "+err.Error())
-				} else if m, _, err := e.providers.ActivePairFor(id); err == nil {
+				} else if m, _, err := e.providers.ActivePairFor(id); err != nil {
+					_ = msg.Reply.SendText(ctx, "Selected but not usable: "+err.Error())
+				} else {
+					// The shared client is switched at the start of this
+					// account's next run, never under someone else's.
 					_ = msg.Reply.SendText(ctx, "🟢 Your model: "+m.DisplayName)
 				}
 				e.uiModelDetail(ctx, msg, id)
@@ -672,21 +683,21 @@ func (e *Engine) handleWizardInput(ctx context.Context, msg channel.Message, w *
 	case "edit_model":
 		return e.wizardEditModel(ctx, msg, w, text)
 	case "new_project":
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		e.createProject(ctx, msg, text, w.Draft["then"], w.Draft["ref"])
 		return true
 	case filemgr.WizardNewDir, filemgr.WizardNewFile, filemgr.WizardRename:
 		return e.wizardFiles(ctx, msg, w, text)
 	case "rename_chat":
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		e.renameChat(ctx, msg, w.Draft["ref"], text)
 		return true
 	case "rename_project":
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		e.renameProject(ctx, msg, w.Draft["slug"], text)
 		return true
 	case "upgrade_project":
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		e.cmdUpgradeProject(ctx, msg, text)
 		return true
 	case "mcp_add":
@@ -709,15 +720,15 @@ func (e *Engine) handleWizardInput(ctx context.Context, msg channel.Message, w *
 	case "export":
 		return true
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	return false
 }
 
 func (e *Engine) wizardAddProvider(ctx context.Context, msg channel.Message, w *uiWizard, text string) bool {
 	switch w.Step {
 	case "name":
-		e.ui.setDraft("name", text)
-		e.ui.setStep("base_url")
+		e.ui.setDraft(wizKey(msg), "name", text)
+		e.ui.setStep(wizKey(msg), "base_url")
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "➕ Step 2/4 — Base URL\n\nSend the API base URL.\nExample: https://openrouter.ai/api/v1",
 			Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:providers:0"}}},
@@ -727,8 +738,8 @@ func (e *Engine) wizardAddProvider(ctx context.Context, msg channel.Message, w *
 			_ = msg.Reply.SendText(ctx, "URL must start with http:// or https:// — try again.")
 			return true
 		}
-		e.ui.setDraft("base_url", text)
-		e.ui.setStep("protocol")
+		e.ui.setDraft(wizKey(msg), "base_url", text)
+		e.ui.setStep(wizKey(msg), "protocol")
 		var rows [][]channel.Button
 		for _, p := range providers.AllProtocols() {
 			rows = append(rows, []channel.Button{{
@@ -741,8 +752,8 @@ func (e *Engine) wizardAddProvider(ctx context.Context, msg channel.Message, w *
 			Rows: rows,
 		})
 	case "api_key":
-		e.ui.setDraft("api_key", text)
-		w2 := e.ui.get()
+		e.ui.setDraft(wizKey(msg), "api_key", text)
+		w2 := e.ui.get(wizKey(msg))
 		if w2 == nil {
 			return true
 		}
@@ -751,7 +762,7 @@ func (e *Engine) wizardAddProvider(ctx context.Context, msg channel.Message, w *
 			proto = providers.ProtocolOpenAIChat
 		}
 		p, err := e.providers.AddProvider(w2.Draft["name"], w2.Draft["base_url"], proto, w2.Draft["api_key"])
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		if err != nil {
 			_ = msg.Reply.SendText(ctx, "Failed: "+err.Error())
 			e.uiProvidersList(ctx, msg, 0)
@@ -764,7 +775,7 @@ func (e *Engine) wizardAddProvider(ctx context.Context, msg channel.Message, w *
 }
 
 func (e *Engine) wizardPickProtocol(ctx context.Context, msg channel.Message, short string) bool {
-	w := e.ui.get()
+	w := e.ui.get(wizKey(msg))
 	if w == nil || w.Kind != "add_provider" {
 		return true
 	}
@@ -773,8 +784,8 @@ func (e *Engine) wizardPickProtocol(ctx context.Context, msg channel.Message, sh
 		_ = msg.Reply.SendText(ctx, "Unknown protocol.")
 		return true
 	}
-	e.ui.setDraft("protocol", string(proto))
-	e.ui.setStep("api_key")
+	e.ui.setDraft(wizKey(msg), "protocol", string(proto))
+	e.ui.setStep(wizKey(msg), "api_key")
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "➕ Step 4/4 — API key\n\nSend the API key. It is stored locally and only shown masked.",
 		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:providers:0"}}},
@@ -804,7 +815,7 @@ func (e *Engine) wizardEditProvider(ctx context.Context, msg channel.Message, w 
 	} else {
 		_ = msg.Reply.SendText(ctx, "✅ Updated.")
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	e.uiProviderDetail(ctx, msg, id, 0)
 	return true
 }
@@ -812,27 +823,27 @@ func (e *Engine) wizardEditProvider(ctx context.Context, msg channel.Message, w 
 func (e *Engine) wizardAddModel(ctx context.Context, msg channel.Message, w *uiWizard, text string) bool {
 	switch w.Step {
 	case "model_id":
-		e.ui.setDraft("model_id", text)
-		e.ui.setStep("display_name")
+		e.ui.setDraft(wizKey(msg), "model_id", text)
+		e.ui.setStep(wizKey(msg), "display_name")
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "➕ Step 2/3 — Display name\n\nSend a friendly name (or the same as the model id).",
 			Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:prv:" + w.ProviderID}}},
 		})
 	case "display_name":
-		e.ui.setDraft("display_name", text)
-		e.ui.setStep("context_window")
+		e.ui.setDraft(wizKey(msg), "display_name", text)
+		e.ui.setStep(wizKey(msg), "context_window")
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "➕ Step 3/3 — Context length\n\nSend a number (e.g. 250000), or 0 for default.",
 			Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:prv:" + w.ProviderID}}},
 		})
 	case "context_window":
-		w2 := e.ui.get()
+		w2 := e.ui.get(wizKey(msg))
 		if w2 == nil {
 			return true
 		}
 		cw := atoiDefault(text, 0)
 		m, err := e.providers.AddModel(w2.ProviderID, w2.Draft["model_id"], w2.Draft["display_name"], cw)
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		if err != nil {
 			_ = msg.Reply.SendText(ctx, "Failed: "+err.Error())
 			e.uiProviderDetail(ctx, msg, w.ProviderID, 0)
@@ -865,7 +876,7 @@ func (e *Engine) wizardEditModel(ctx context.Context, msg channel.Message, w *ui
 		_ = msg.Reply.SendText(ctx, "✅ Updated.")
 		_ = e.reloadLLM()
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	e.uiModelDetail(ctx, msg, id)
 	return true
 }

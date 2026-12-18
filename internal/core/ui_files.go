@@ -65,7 +65,7 @@ func (e *Engine) filesOptions() filemgr.Options {
 
 // uiFiles opens the browser (/files [path]).
 func (e *Engine) uiFiles(ctx context.Context, msg channel.Message, pathHint string) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	fm, opts, err := e.prepareFiles(ctx)
 	if err != nil {
 		e.deliverFileScreen(ctx, msg, filemgr.ErrorScreen(err))
@@ -82,8 +82,8 @@ func (e *Engine) handleFilesCallback(ctx context.Context, msg channel.Message, d
 		return true
 	}
 	// Any files button (Cancel included) abandons an open name prompt.
-	if w := e.ui.get(); w != nil && strings.HasPrefix(w.Kind, "files_") {
-		e.ui.clear()
+	if w := e.ui.get(wizKey(msg)); w != nil && strings.HasPrefix(w.Kind, "files_") {
+		e.ui.clear(wizKey(msg))
 	}
 	fm, opts, err := e.prepareFiles(ctx)
 	if err != nil {
@@ -108,7 +108,7 @@ func (e *Engine) applyFilesResult(ctx context.Context, msg channel.Message, res 
 		if res.Prompt.Data != "" {
 			draft["find"] = res.Prompt.Data
 		}
-		e.ui.set(&uiWizard{Kind: res.Prompt.Kind, Step: "input", Draft: draft})
+		e.ui.set(wizKey(msg), &uiWizard{Kind: res.Prompt.Kind, Step: "input", Draft: draft})
 	}
 	if res.SendPath != "" {
 		if res.SendTemp {
@@ -133,7 +133,7 @@ func (e *Engine) applyFilesResult(ctx context.Context, msg channel.Message, res 
 // rename, upload, find & replace, patch).
 func (e *Engine) wizardFiles(ctx context.Context, msg channel.Message, w *uiWizard, text string) bool {
 	id, err := strconv.Atoi(w.Draft["id"])
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if err != nil {
 		return true
 	}
@@ -196,8 +196,13 @@ func (e *Engine) wizardFiles(ctx context.Context, msg channel.Message, w *uiWiza
 // owner had typed it: it answers a pending ask_user, queues behind a running
 // turn (steer card), or starts a new turn.
 func (e *Engine) injectFilesFocus(ctx context.Context, msg channel.Message, text string) {
-	e.ui.clear() // a half-finished wizard must not swallow the message as input
-	e.handleMessage(ctx, channel.Message{Text: text, Reply: msg.Reply})
+	e.ui.clear(wizKey(msg)) // a half-finished wizard must not swallow the message as input
+	fwd := msg
+	fwd.Text = text
+	fwd.Command = nil
+	fwd.EditMessageID = 0
+	fwd.Attachments = nil
+	e.handleMessage(ctx, fwd)
 }
 
 func (e *Engine) deliverFileScreen(ctx context.Context, msg channel.Message, s filemgr.Screen) {

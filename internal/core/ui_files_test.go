@@ -81,9 +81,9 @@ func TestFilesCallbacksBrowseOpenDelete(t *testing.T) {
 
 func TestFilesCallbackNotSwallowedByWizard(t *testing.T) {
 	h, _ := filesHarness(t)
-	h.e.ui.set(&uiWizard{Kind: "add_provider", Step: "name"})
+	h.e.ui.set(0, &uiWizard{Kind: "add_provider", Step: "name"})
 	h.tap("files:d:0")
-	if h.e.ui.get() == nil {
+	if h.e.ui.get(0) == nil {
 		t.Fatal("a files tap must not cancel or consume the wizard")
 	}
 	if !strings.Contains(h.ch.last().Text, "📂") {
@@ -144,25 +144,25 @@ func TestFilesCreateRenameViaPrompts(t *testing.T) {
 	h, root := filesHarness(t)
 	h.tap("files:d:0")
 	h.tap("files:newfile:0")
-	if w := h.e.ui.get(); w == nil || w.Kind != "files_newfile" {
+	if w := h.e.ui.get(0); w == nil || w.Kind != "files_newfile" {
 		t.Fatalf("prompt wizard not open: %+v", w)
 	}
 	h.tap("notes/todo.md\n- [ ] ship it") // owner's reply is consumed by the wizard
 	if b, err := os.ReadFile(filepath.Join(root, "notes", "todo.md")); err != nil || string(b) != "- [ ] ship it\n" {
 		t.Fatalf("file not created: %q %v", b, err)
 	}
-	if h.e.ui.get() != nil {
+	if h.e.ui.get(0) != nil {
 		t.Fatal("wizard must close after success")
 	}
 	// a taken name keeps the prompt open
 	h.tap("files:newfile:0")
 	h.tap("main.go")
-	if w := h.e.ui.get(); w == nil || !strings.Contains(h.ch.last().Text, "already exists") {
+	if w := h.e.ui.get(0); w == nil || !strings.Contains(h.ch.last().Text, "already exists") {
 		t.Fatalf("expected retry prompt:\n%s", h.ch.last().Text)
 	}
 	// Cancel button (a files callback) closes the prompt
 	h.tap(callbackFor(t, h.ch.last(), "files:d:"))
-	if h.e.ui.get() != nil {
+	if h.e.ui.get(0) != nil {
 		t.Fatal("cancel must clear the prompt")
 	}
 	// rename via prompt
@@ -199,7 +199,7 @@ func TestFilesUploadReplacePatchUndoFlows(t *testing.T) {
 
 	// upload: a document message is consumed by the wizard
 	h.tap("files:upl:0")
-	if w := h.e.ui.get(); w == nil || w.Kind != "files_upload" {
+	if w := h.e.ui.get(0); w == nil || w.Kind != "files_upload" {
 		t.Fatalf("upload wizard not open: %+v", w)
 	}
 	h.say2(channel.Message{Text: "[File: notes.txt]\n```\nhello\n```", Attachments: []transport.Attachment{{Filename: "notes.txt", Data: []byte("hello\n")}}})
@@ -215,7 +215,7 @@ func TestFilesUploadReplacePatchUndoFlows(t *testing.T) {
 	// a text message while waiting for a file keeps the prompt open
 	h.tap("files:upl:0")
 	h.tap("just words")
-	if h.e.ui.get() == nil || !strings.Contains(h.ch.last().Text, "need a file") {
+	if h.e.ui.get(0) == nil || !strings.Contains(h.ch.last().Text, "need a file") {
 		t.Fatalf("expected reminder:\n%s", h.ch.last().Text)
 	}
 	h.tap("files:d:0") // cancel via navigation
@@ -224,7 +224,7 @@ func TestFilesUploadReplacePatchUndoFlows(t *testing.T) {
 	h.tap("files:f:" + idOf(t, h, "main.go"))
 	h.tap(callbackFor(t, h.ch.last(), "files:repl:"))
 	h.tap("package main")
-	if w := h.e.ui.get(); w == nil || w.Kind != "files_replace_with" || w.Draft["find"] != "package main" {
+	if w := h.e.ui.get(0); w == nil || w.Kind != "files_replace_with" || w.Draft["find"] != "package main" {
 		t.Fatalf("second step not armed: %+v", w)
 	}
 	h.tap("package app")
@@ -279,7 +279,7 @@ func TestFilesLineEditAndManualEditFlows(t *testing.T) {
 	}
 	// line edit via prompt
 	h.tap(callbackFor(t, h.ch.last(), "files:lines:"))
-	if w := h.e.ui.get(); w == nil || w.Kind != "files_lines" {
+	if w := h.e.ui.get(0); w == nil || w.Kind != "files_lines" {
 		t.Fatalf("wizard: %+v", w)
 	}
 	h.tap("@2\n-b\n+BEE")
@@ -292,7 +292,7 @@ func TestFilesLineEditAndManualEditFlows(t *testing.T) {
 		t.Fatalf("file not sent for editing: %v", h.rep.files)
 	}
 	h.tap("some words") // text instead of a document: keep waiting
-	if h.e.ui.get() == nil || !strings.Contains(h.ch.last().Text, "Send the edited file") {
+	if h.e.ui.get(0) == nil || !strings.Contains(h.ch.last().Text, "Send the edited file") {
 		t.Fatalf("reminder:\n%s", h.ch.last().Text)
 	}
 	if len(h.rep.files) != 1 {
@@ -321,11 +321,11 @@ func TestFilesSearchZipRecentFlows(t *testing.T) {
 
 	// search prompt → results → open the hit
 	h.tap("files:find:0")
-	if w := h.e.ui.get(); w == nil || w.Kind != "files_search" {
+	if w := h.e.ui.get(0); w == nil || w.Kind != "files_search" {
 		t.Fatalf("search wizard: %+v", w)
 	}
 	h.tap("needle")
-	if h.e.ui.get() != nil {
+	if h.e.ui.get(0) != nil {
 		t.Fatal("wizard must close after the search")
 	}
 	if !strings.Contains(h.ch.last().Text, "src/needle.txt") {
@@ -382,7 +382,7 @@ func TestFilesPlanModeKeepsReadOnlyFeaturesAndBlocksWrites(t *testing.T) {
 	}
 	// writes are refused even if someone forges the callback
 	h.tap("files:newfile:0")
-	if h.e.ui.get() != nil {
+	if h.e.ui.get(0) != nil {
 		t.Fatal("no prompt may open in plan mode")
 	}
 	if !strings.Contains(h.ch.last().Text, "disabled in plan mode") {
@@ -426,7 +426,7 @@ func TestFilesMoveCopyDuplicateUnzipSortFlows(t *testing.T) {
 	// unzip via document upload; text while waiting keeps the prompt
 	h.tap("files:unzip:0")
 	h.tap("words")
-	if h.e.ui.get() == nil || !strings.Contains(h.ch.last().Text, "Send a .zip") {
+	if h.e.ui.get(0) == nil || !strings.Contains(h.ch.last().Text, "Send a .zip") {
 		t.Fatalf("reminder:\n%s", h.ch.last().Text)
 	}
 	var buf bytes.Buffer

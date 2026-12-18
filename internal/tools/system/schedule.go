@@ -7,6 +7,7 @@ import (
 
 	"github.com/gemechischala/awaki/internal/scheduler"
 	"github.com/gemechischala/awaki/internal/tools/types"
+	"github.com/gemechischala/awaki/internal/transport"
 )
 
 func ScheduleTools(sched *scheduler.Scheduler) []types.Tool {
@@ -59,10 +60,12 @@ func ScheduleTools(sched *scheduler.Scheduler) []types.Tool {
 				},
 			},
 			Required: []string{"id", "schedule"},
-			Handler: func(_ context.Context, input map[string]any) types.Result {
+			Handler: func(ctx context.Context, input map[string]any) types.Result {
 				if sched == nil {
 					return types.Result{Output: "scheduler not available", IsErr: true}
 				}
+				// Deliver results to the chat that asked for the schedule.
+				chatID, _ := transport.ChatTargetFromContext(ctx)
 				id, err := types.GetString(input, "id")
 				if err != nil {
 					return types.ErrResult(err)
@@ -81,6 +84,7 @@ func ScheduleTools(sched *scheduler.Scheduler) []types.Tool {
 				if err := sched.AddTask(scheduler.TaskData{
 					ID: id, Schedule: schedule, Command: command, Skill: skill, Label: label, MaxRuns: maxRuns,
 					Mode: types.GetStringOpt(input, "mode"), Shell: types.GetStringOpt(input, "shell"),
+					ChatID: chatID,
 				}); err != nil {
 					return types.Errf("failed to schedule: %v", err)
 				}

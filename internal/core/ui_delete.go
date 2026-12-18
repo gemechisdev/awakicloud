@@ -62,7 +62,7 @@ func (e *Engine) deleteChat(ctx context.Context, msg channel.Message, ref string
 	}
 	e.navMu.Lock()
 	defer e.navMu.Unlock()
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 
 	if _, err := e.chats.Delete(info.ID); err != nil {
 		_ = msg.Reply.SendText(ctx, "Delete failed: "+err.Error())
@@ -179,7 +179,7 @@ func (e *Engine) deleteProject(ctx context.Context, msg channel.Message, slug st
 	}
 	e.navMu.Lock()
 	defer e.navMu.Unlock()
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 
 	entry, ok := e.lookupProject(ctx, slug)
 	if !ok {

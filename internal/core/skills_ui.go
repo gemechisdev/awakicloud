@@ -113,7 +113,7 @@ func (e *Engine) installSkillsFromSource(ctx context.Context, msg channel.Messag
 		_ = msg.Reply.SendText(ctx, "Install failed: "+err.Error())
 		return
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if len(list) == 1 {
 		_ = msg.Reply.SendText(ctx, fmt.Sprintf("✅ Installed «%s» (%s) from %s. Package synced to DB.", list[0].Name, list[0].LevelLabel(), src))
 		e.cmdSkillDetail(ctx, msg, list[0].Name)
@@ -238,7 +238,7 @@ func (e *Engine) cmdSkillView(ctx context.Context, msg channel.Message, name str
 }
 
 func (e *Engine) uiStartAddSkill(ctx context.Context, msg channel.Message) {
-	e.ui.set(&uiWizard{Kind: "skill_add", Step: "name", Draft: map[string]string{}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "skill_add", Step: "name", Draft: map[string]string{}})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "➕ Add skill\n\n" +
 			"Paste a skill URL (GitHub, skills.sh, smithery.ai, …) to install it directly,\nor upload now (document) / continue the wizard:\n\n" +
@@ -268,20 +268,20 @@ func (e *Engine) wizardAddSkill(ctx context.Context, msg channel.Message, w *uiW
 				_ = msg.Reply.SendText(ctx, err.Error())
 				return true
 			}
-			e.ui.clear()
+			e.ui.clear(wizKey(msg))
 			e.installSkillsFromSource(ctx, msg, src, opts)
 			return true
 		}
-		e.ui.setDraft("name", text)
-		e.ui.setStep("description")
+		e.ui.setDraft(wizKey(msg), "name", text)
+		e.ui.setStep(wizKey(msg), "description")
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "Step 2/3 — Description\n\nOne line: when should the agent use this skill?",
 			Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:skills"}}},
 		})
 		return true
 	case "description":
-		e.ui.setDraft("description", text)
-		e.ui.setStep("body")
+		e.ui.setDraft(wizKey(msg), "description", text)
+		e.ui.setStep(wizKey(msg), "body")
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "Step 3/3 — Instructions\n\nSend the SKILL.md body (markdown). For L2/L3 packages, cancel and upload a .zip instead.",
 			Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:skills"}}},
@@ -290,7 +290,7 @@ func (e *Engine) wizardAddSkill(ctx context.Context, msg channel.Message, w *uiW
 	case "body":
 		name := w.Draft["name"]
 		desc := w.Draft["description"]
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		mgr := e.skillMgr()
 		if mgr == nil {
 			_ = msg.Reply.SendText(ctx, "Skills not available.")
@@ -357,7 +357,7 @@ func (e *Engine) trySkillPackageMessage(ctx context.Context, msg channel.Message
 	if len(msg.Attachments) == 0 {
 		return false
 	}
-	w := e.ui.get()
+	w := e.ui.get(wizKey(msg))
 	force := w != nil && w.Kind == "skill_add"
 	text := strings.ToLower(strings.TrimSpace(msg.Text))
 	if strings.HasPrefix(text, "/skill_install") || strings.Contains(text, "install skill") {
@@ -401,7 +401,7 @@ func (e *Engine) trySkillPackageMessage(ctx context.Context, msg channel.Message
 			continue
 		}
 
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		e.installSkillPackageForced(ctx, msg, path, preferred)
 		_ = os.Remove(path)
 		return true

@@ -48,24 +48,42 @@ func (e *Engine) accountsBoard(ctx context.Context, msg channel.Message) {
 		_ = msg.Reply.SendText(ctx, "Multi-account mode is not enabled (requires SQLite storage).")
 		return
 	}
+	me, _ := e.accountOf(msg)
+	isAdmin := e.canAdmin(me)
 	list := e.accounts.List()
+	if !isAdmin {
+		// Regular users only see their own entry, not who else has access.
+		own := list[:0:0]
+		for _, a := range list {
+			if a.UserID == me.UserID {
+				own = append(own, a)
+			}
+		}
+		list = own
+	}
 	var b strings.Builder
-	b.WriteString("👥 **Accounts**\n\nAuthorized users and their roles.\n\n")
+	if isAdmin {
+		b.WriteString("👥 **Accounts**\n\nAuthorized users and their roles.\n\n")
+	} else {
+		b.WriteString("👥 **Your account**\n\n")
+	}
 	for _, a := range list {
 		status := ""
 		if a.Disabled {
 			status = " · disabled"
 		}
 		claim := ""
-		if a.UserID == e.ownerID {
+		if a.UserID == me.UserID {
 			claim = " · you"
 		}
 		fmt.Fprintf(&b, "%s **%s** — %s (`%d`%s%s)\n",
 			acctEmoji(a), mdSafe(acctTitle(a)), a.RoleLabel(), a.UserID, status, claim)
 	}
-	for _, p := range e.accounts.PendingList() {
-		fmt.Fprintf(&b, "⏳ **@%s** — pending (role %s, claims on first message)\n",
-			mdSafe(p.Username), p.Role)
+	if isAdmin {
+		for _, p := range e.accounts.PendingList() {
+			fmt.Fprintf(&b, "⏳ **@%s** — pending (role %s, claims on first message)\n",
+				mdSafe(p.Username), p.Role)
+		}
 	}
 
 	rows := make([][]channel.Button, 0, len(list)+2)
@@ -80,8 +98,7 @@ func (e *Engine) accountsBoard(ctx context.Context, msg channel.Message) {
 			CallbackData: data,
 		}})
 	}
-	a, _ := e.accountOf(msg)
-	if e.canAdmin(a) {
+	if isAdmin {
 		rows = append(rows, []channel.Button{{Text: "➕ Add account", CallbackData: "ui:acctadd"}})
 	}
 	rows = append(rows, []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}})
@@ -98,6 +115,12 @@ func (e *Engine) uiAccountDetail(ctx context.Context, msg channel.Message, userI
 		return
 	}
 	sender, _ := e.accountOf(msg)
+	senderAdmin := e.canAdmin(sender)
+	if !senderAdmin && userID != sender.UserID {
+		// Regular users may only open their own account.
+		e.accountsBoard(ctx, msg)
+		return
+	}
 	a, ok := e.accounts.Authorize(userID)
 	if !ok {
 		// may exist but disabled — fetch raw info via List
@@ -131,7 +154,7 @@ func (e *Engine) uiAccountDetail(ctx context.Context, msg channel.Message, userI
 	}
 
 	rows := make([][]channel.Button, 0, 4)
-	if a.Role != accounts.RoleOwner {
+	if senderAdmin && a.Role != accounts.RoleOwner {
 		nextRole := accounts.RoleAdmin
 		nextLabel := "🛡 Make admin"
 		if a.Role == accounts.RoleAdmin {
@@ -283,9 +306,9 @@ func (e *Engine) routeAccounts(ctx context.Context, msg channel.Message, data st
 
 // uiStartAddAccount opens the add-account wizard.
 func (e *Engine) uiStartAddAccount(ctx context.Context, msg channel.Message) {
-	e.ui.set(&uiWizard{Kind: "add_account", Step: "target"})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "add_account", Step: "target"})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
-		Text: "➕ **Add account**\n\nSend the user's **Telegram ID** (e.g. `8345389653`) or **@username**.\n\n" +
+		Text: "➕ **Add account**\n\nSend the user's **Telegram ID** (e.g. `123456789`) or **@username**.\n\n" +
 			"- ID → access starts immediately.\n" +
 			"- @username → added as pending; their first message to the bot claims it.\n\n" +
 			"You can also send `ID admin` or `@username admin` to grant the admin role.",
@@ -295,6 +318,10 @@ func (e *Engine) uiStartAddAccount(ctx context.Context, msg channel.Message) {
 
 // wizardAddAccount consumes free text in the add-account wizard.
 func (e *Engine) wizardAddAccount(ctx context.Context, msg channel.Message, w *uiWizard, text string) bool {
+	if e.requireAdmin(ctx, msg) {
+		e.ui.clear(wizKey(msg))
+		return true
+	}
 	fields := strings.Fields(text)
 	target := ""
 	role := accounts.RoleUser
@@ -310,7 +337,7 @@ func (e *Engine) wizardAddAccount(ctx context.Context, msg channel.Message, w *u
 		return true
 	}
 	if e.accounts == nil {
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		return true
 	}
 	if username != "" {
@@ -330,7 +357,7 @@ func (e *Engine) wizardAddAccount(ctx context.Context, msg channel.Message, w *u
 		}
 		_ = msg.Reply.SendText(ctx, fmt.Sprintf("✅ Account %d added as %s.", a.UserID, a.RoleLabel()))
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	e.accountsBoard(ctx, msg)
 	return true
 }

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/gemechischala/awaki/internal/llm"
 	"github.com/google/uuid"
@@ -24,7 +25,12 @@ type Store struct {
 	path  string
 	cfg   ConfigFile
 	cloud Cloud
+	rev   atomic.Uint64 // bumped on every persisted change
 }
+
+// Revision changes whenever providers/models are modified. Callers use it to
+// know when a cached LLM client no longer matches the stored configuration.
+func (s *Store) Revision() uint64 { return s.rev.Load() }
 
 func NewStore(dataDir string) (*Store, error) {
 	return NewStoreWithCloud(dataDir, nil)
@@ -84,6 +90,7 @@ func (s *Store) load() error {
 }
 
 func (s *Store) saveLocalOnly() error {
+	s.rev.Add(1)
 	if err := os.MkdirAll(filepath.Dir(s.path), 0o755); err != nil {
 		return err
 	}

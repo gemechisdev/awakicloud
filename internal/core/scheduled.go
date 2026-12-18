@@ -63,7 +63,7 @@ func (e *Engine) runScheduledByMode(ctx context.Context, reply transport.Replier
 }
 
 func (e *Engine) uiNewSchedule(ctx context.Context, msg channel.Message, mode string) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	back := []channel.Button{{Text: "❌ Cancel", CallbackData: "ui:schedules"}}
 	help := map[string]string{
 		scheduler.ModeAgent:  "line 1: when\nline 2: shell command, or -\nline 3+: instruction for the AI",
@@ -82,7 +82,7 @@ func (e *Engine) uiNewSchedule(ctx context.Context, msg channel.Message, mode st
 		})
 		return
 	}
-	e.ui.set(&uiWizard{Kind: "add_schedule", Step: mode})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "add_schedule", Step: mode})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "Send in one message:\n" + help + "\n\nWhen: every 5m · in 2h · at 15:30 · 0 8 * * *",
 		Rows: [][]channel.Button{back},
@@ -91,7 +91,7 @@ func (e *Engine) uiNewSchedule(ctx context.Context, msg channel.Message, mode st
 
 func (e *Engine) wizardAddSchedule(ctx context.Context, msg channel.Message, mode, text string) bool {
 	when, rest, _ := strings.Cut(text, "\n")
-	t := scheduler.TaskData{ID: "s-" + uuid.NewString()[:8], Schedule: strings.TrimSpace(when), Mode: mode}
+	t := scheduler.TaskData{ID: "s-" + uuid.NewString()[:8], Schedule: strings.TrimSpace(when), Mode: mode, ChatID: msg.ChatID}
 	if mode == scheduler.ModeSilent {
 		t.Shell = strings.TrimSpace(rest)
 	} else {
@@ -106,7 +106,7 @@ func (e *Engine) wizardAddSchedule(ctx context.Context, msg channel.Message, mod
 		_ = msg.Reply.SendText(ctx, err.Error()+"\nSend it again, or tap Cancel.")
 		return true
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	e.uiScheduleDetail(ctx, msg, t.ID)
 	return true
 }

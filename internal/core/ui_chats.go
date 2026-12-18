@@ -141,7 +141,7 @@ func (e *Engine) cmdNewChat(ctx context.Context, msg channel.Message, raw string
 // the projects. With no projects at all there is nothing to choose, so a
 // general chat starts immediately.
 func (e *Engine) uiNewChatPicker(ctx context.Context, msg channel.Message, page int) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	cat := e.projectCatalog(ctx)
 	if len(cat) == 0 {
 		e.startChat(ctx, msg, "")
@@ -191,7 +191,7 @@ func (e *Engine) startChat(ctx context.Context, msg channel.Message, slug string
 
 // startChatLocked requires navMu. slug "" = general chat.
 func (e *Engine) startChatLocked(ctx context.Context, msg channel.Message, slug string) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	var bind chat.Project
 	var entry projectEntry
 	if slug != "" {
@@ -264,7 +264,7 @@ func (e *Engine) scopeLabel(ctx context.Context, s chatScope) string {
 }
 
 func (e *Engine) uiChats(ctx context.Context, msg channel.Message, scope chatScope, page int) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	all, cur := e.visibleChats()
 	var list []store.ChatInfo
 	for _, c := range all {
@@ -381,7 +381,7 @@ func (e *Engine) cmdChats(ctx context.Context, msg channel.Message, raw string) 
 }
 
 func (e *Engine) uiChatSearch(ctx context.Context, msg channel.Message, q string) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	words := strings.Fields(strings.ToLower(q))
 	all, cur := e.visibleChats()
 	var hits []store.ChatInfo
@@ -442,7 +442,7 @@ func (e *Engine) openChat(ctx context.Context, msg channel.Message, ref string) 
 	}
 	e.navMu.Lock()
 	defer e.navMu.Unlock()
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 
 	e.syncActiveProjectIfDirty(ctx) // flush the project we are leaving
 	// Load the target project BEFORE switching, so a failed restore leaves the
@@ -545,7 +545,7 @@ func (e *Engine) uiCurrentChat(ctx context.Context, msg channel.Message) {
 }
 
 func (e *Engine) uiChatCard(ctx context.Context, msg channel.Message, fullID, banner string) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	ch, err := e.chats.Get(fullID)
 	if err != nil {
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
@@ -620,7 +620,7 @@ func (e *Engine) uiChatCard(ctx context.Context, msg channel.Message, fullID, ba
 // ---------------------------------------------------------------------------
 
 func (e *Engine) uiMovePicker(ctx context.Context, msg channel.Message, ref string, page int) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	info, err := e.resolveChatRef(ref)
 	if err != nil {
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
@@ -705,7 +705,7 @@ func (e *Engine) moveChat(ctx context.Context, msg channel.Message, ref, slug st
 }
 
 func (e *Engine) moveChatLocked(ctx context.Context, msg channel.Message, ref, slug string) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	info, err := e.resolveChatRef(ref)
 	if err != nil {
 		_ = msg.Reply.SendText(ctx, "That chat is no longer available.")
@@ -776,7 +776,7 @@ func (e *Engine) startRenameChatWizard(ctx context.Context, msg channel.Message,
 		_ = msg.Reply.SendText(ctx, "That chat is no longer available.")
 		return
 	}
-	e.ui.set(&uiWizard{Kind: "rename_chat", Step: "title", Draft: map[string]string{"ref": chatRef(info.ID)}})
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "rename_chat", Step: "title", Draft: map[string]string{"ref": chatRef(info.ID)}})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "✏ **Rename chat**\n\nCurrent: " + mdSafe(chatTitle(info, info.ID == e.chats.ActiveID())) + "\n\nSend the new title.",
 		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: cb("cm", chatRef(info.ID))}}},

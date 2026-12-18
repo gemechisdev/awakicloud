@@ -61,6 +61,7 @@ type TaskData struct {
 	Mode      string    `json:"mode,omitempty"`  // agent | notify | silent
 	Shell     string    `json:"shell,omitempty"` // optional command run on fire
 	Label     string    `json:"label"`
+	ChatID    int64     `json:"chat_id,omitempty"` // chat that created it; results are delivered there (0 = owner)
 	Paused    bool      `json:"paused,omitempty"`
 	RunAt     time.Time `json:"run_at,omitempty"`   // absolute fire time for once
 	MaxRuns   int       `json:"max_runs,omitempty"` // 0 = unlimited; once defaults to 1

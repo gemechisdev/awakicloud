@@ -35,6 +35,7 @@ type activeRun struct {
 	cancel     context.CancelFunc
 	replyInbox chan string   // unbuffered; used for ask_user responses
 	done       chan struct{} // closed when the run actually finishes
+	userID     int64         // Telegram user who started the run (0 = internal/unknown)
 }
 
 type Engine struct {
@@ -64,6 +65,14 @@ type Engine struct {
 
 	mu     sync.Mutex
 	active *activeRun
+
+	// llmMu guards the cache of which LLM client is currently built, so we
+	// only rebuild it when the sender's model selection (or the provider
+	// configuration) actually changed instead of on every message.
+	llmMu     sync.Mutex
+	llmLoaded bool
+	llmKey    string // per-account selection the client was built for ("" = global)
+	llmRev    uint64 // providers.Store revision at build time
 
 	// navMu serialises chat/project navigation (new, resume, move, rename,
 	// create) so double-taps and concurrent callbacks cannot interleave.
@@ -133,7 +142,16 @@ func New(p Params) *Engine {
 
 	ownerReply := p.Channel.OwnerReplier()
 	p.Scheduler.SetExecutor(func(ctx context.Context, taskID, command, skill string) (string, error) {
-		return eng.runScheduledByMode(ctx, ownerReply, taskID, command, skill)
+		reply := ownerReply
+		// Deliver to the chat that created the schedule, not always the owner.
+		if t, ok := eng.scheduler.Get(taskID); ok && t.ChatID != 0 {
+			if rf, ok := eng.ch.(interface {
+				ReplierFor(chatID int64) transport.Replier
+			}); ok {
+				reply = rf.ReplierFor(t.ChatID)
+			}
+		}
+		return eng.runScheduledByMode(ctx, reply, taskID, command, skill)
 	})
 
 	return eng
@@ -163,11 +181,11 @@ func (e *Engine) Busy() bool {
 }
 
 func (e *Engine) handleMessage(ctx context.Context, msg channel.Message) {
-	// Route UI screens (keyboards / rich screens) to the chat the request
-	// came from, not always the owner's private chat.
-	if ks, ok := e.ch.(interface{ SetChatTarget(chatID int64) }); ok {
-		ks.SetChatTarget(msg.ChatID)
-	}
+	// Route UI screens (keyboards / rich screens) and every reply made
+	// further down this call chain to the chat the request came from, not
+	// always the owner's private chat. Carried on the context so concurrent
+	// chats cannot overwrite each other's target.
+	ctx = transport.WithChatTarget(ctx, msg.ChatID)
 	// UI callbacks, reply-keyboard labels, and provider wizards
 	if msg.Command == nil && e.handleUICallback(ctx, msg) {
 		return
@@ -182,14 +200,19 @@ func (e *Engine) handleMessage(ctx context.Context, msg channel.Message) {
 	e.mu.Unlock()
 
 	if run != nil {
-		// Prefer delivering to ask_user if the agent is waiting for input.
-		select {
-		case run.replyInbox <- msg.Text:
-			return
-		default:
+		// Prefer delivering to ask_user if the agent is waiting for input —
+		// but only from the person the agent is asking. Another account's
+		// text must never answer someone else's question.
+		if e.ownsRun(msg, run) {
+			select {
+			case run.replyInbox <- msg.Text:
+				return
+			default:
+			}
 		}
-		// Otherwise offer Stop-now vs Queue (steer).
-		e.offerSteerWhenBusy(ctx, msg)
+		// Otherwise offer Stop-now vs Queue (steer). Only the run's owner
+		// (or an admin) may be offered "Stop".
+		e.offerSteerWhenBusy(ctx, msg, e.mayControlRun(msg, run))
 		return
 	}
 
@@ -226,7 +249,7 @@ func (e *Engine) handleCommand(ctx context.Context, msg channel.Message) {
 		cmd.Result.Handled = true
 		e.cmdNewChat(ctx, msg, cmdRaw(cmd))
 	case channel.CmdStop:
-		e.stopAgent(ctx, cmd)
+		e.stopAgent(ctx, msg, cmd)
 	case channel.CmdHistory, channel.CmdChatsByProject:
 		cmd.Result.Handled = true
 		e.cmdChats(ctx, msg, cmdRaw(cmd))
@@ -344,7 +367,13 @@ func (e *Engine) handleCommand(ctx context.Context, msg channel.Message) {
 			return
 		}
 		// Hand off to agent with /plan prefix so runAgent enables PlanMode.
-		go e.runAgent(ctx, channel.Message{Text: "/plan " + raw, Reply: msg.Reply})
+		// Keep sender/chat so per-account model, prompt and reply routing
+		// still apply to the hand-off.
+		planMsg := msg
+		planMsg.Text = "/plan " + raw
+		planMsg.Command = nil
+		planMsg.EditMessageID = 0
+		go e.runAgent(ctx, planMsg)
 		return
 	case channel.CmdProviders:
 		e.uiProvidersList(ctx, msg, 0)
@@ -364,11 +393,32 @@ func (e *Engine) handleCommand(ctx context.Context, msg channel.Message) {
 	}
 }
 
+func (e *Engine) providersRev() uint64 {
+	if e.providers == nil {
+		return 0
+	}
+	return e.providers.Revision()
+}
+
+// reloadLLM always rebuilds the LLM client from the global active pair. Use it
+// after a configuration change.
 func (e *Engine) reloadLLM() error {
 	if e.rebuildAgent == nil {
 		return nil
 	}
-	return e.rebuildAgent()
+	e.llmMu.Lock()
+	defer e.llmMu.Unlock()
+	e.llmLoaded = false
+	if e.Busy() {
+		// Never swap the client under a running turn; the next run notices
+		// the cache is invalid and rebuilds before it starts.
+		return nil
+	}
+	if err := e.rebuildAgent(); err != nil {
+		return err
+	}
+	e.llmLoaded, e.llmKey, e.llmRev = true, "", e.providersRev()
+	return nil
 }
 
 // reloadLLMFor rebuilds the LLM client resolving the model for the given
@@ -376,14 +426,61 @@ func (e *Engine) reloadLLM() error {
 // In single-process mode the shared agent picks up the account's model; when
 // another account runs concurrently the shared client follows the last
 // selection — acceptable on the shared single-session model.
+//
+// It is a cheap no-op when the client already matches the selection and the
+// provider configuration has not changed since it was built, so ordinary
+// messages no longer rebuild the client every time.
 func (e *Engine) reloadLLMFor(selectedModelID string) error {
-	if selectedModelID == "" || e.rebuildAgent == nil {
-		return e.reloadLLM()
+	if e.rebuildAgent == nil {
+		return nil
 	}
-	if e.rebuildAgentFor == nil {
-		return e.reloadLLM()
+	e.llmMu.Lock()
+	defer e.llmMu.Unlock()
+	if e.llmLoaded && e.llmKey == selectedModelID && e.llmRev == e.providersRev() {
+		return nil
 	}
-	return e.rebuildAgentFor(selectedModelID)
+	e.llmLoaded = false
+	var err error
+	if selectedModelID != "" && e.rebuildAgentFor != nil {
+		err = e.rebuildAgentFor(selectedModelID)
+	} else {
+		err = e.rebuildAgent()
+	}
+	if err != nil {
+		return err
+	}
+	e.llmLoaded, e.llmKey, e.llmRev = true, selectedModelID, e.providersRev()
+	return nil
+}
+
+// ensureLLMFor makes the shared client match the sender's model selection
+// and reports whether a usable model exists for them. A per-account choice
+// that no longer exists falls back to the global default.
+func (e *Engine) ensureLLMFor(msg channel.Message) error {
+	sel := ""
+	if a, ok := e.accountOf(msg); ok && e.accounts != nil && a.Role != accounts.RoleOwner {
+		sel = e.accounts.SelectedModel(a.UserID)
+	}
+	if sel != "" && e.providers != nil {
+		if _, _, err := e.providers.ActivePairFor(sel); err != nil {
+			sel = "" // stale selection (model/provider deleted)
+		}
+	}
+	if err := e.reloadLLMFor(sel); err != nil {
+		return err
+	}
+	if e.providers != nil {
+		var err error
+		if sel != "" {
+			_, _, err = e.providers.ActivePairFor(sel)
+		} else {
+			_, _, err = e.providers.ActivePair()
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // setActive marks the engine as busy and returns a release function.
@@ -402,22 +499,18 @@ func (e *Engine) setActive(run *activeRun) func() {
 func (e *Engine) runAgent(ctx context.Context, msg channel.Message) {
 	reply := msg.Reply
 
-	// Per-account model: rebuild the client for the sender's selection
-	// (no-op when accounts are off or they use the global default).
-	if a, ok := e.accountOf(msg); ok && e.accounts != nil {
-		_ = e.reloadLLMFor(e.accounts.SelectedModel(a.UserID))
-	}
-
-	// No model selected yet — guide the owner instead of failing mid-run.
+	// Per-account model: make the shared client match the sender's selection
+	// (cheap no-op when nothing changed) and make sure a model exists.
+	// No model selected yet — guide the user instead of failing mid-run.
 	if e.providers != nil {
-		if _, _, err := e.providers.ActivePair(); err != nil {
+		if err := e.ensureLLMFor(msg); err != nil {
 			_ = reply.SendText(ctx, "No LLM configured yet.\n\n"+
 				"1) /provider_add name|protocol|base_url|api_key\n"+
 				"2) /model_add provider|model_id|Display Name\n"+
 				"3) /models to select\n\n"+
 				"Example:\n"+
 				"/provider_add OpenRouter|openai_chat_completions|https://openrouter.ai/api/v1|sk-or-v1-...\n"+
-				"/model_add OpenRouter|anthropic/claude-sonnet-4.6|Claude")
+				"/model_add OpenRouter|anthropic/claude-sonnet-4.6|Claude\n\n(" + err.Error() + ")")
 			return
 		}
 	}
@@ -429,6 +522,7 @@ func (e *Engine) runAgent(ctx context.Context, msg channel.Message) {
 		cancel:     cancel,
 		replyInbox: make(chan string),
 		done:       make(chan struct{}),
+		userID:     wizKey(msg),
 	}
 	releaseActive := e.setActive(run)
 	defer func() {
@@ -530,11 +624,19 @@ func (e *Engine) runAgent(ctx context.Context, msg channel.Message) {
 // knows who it is serving (multi-account mode). No-op in single-owner mode
 // or when the sender is the owner (the base prompt already describes them).
 func (e *Engine) setPromptForSender(msg channel.Message) {
-	if e.accounts == nil || msg.From == nil || e.agent == nil {
+	if e.agent == nil {
+		return
+	}
+	if e.accounts == nil || msg.From == nil {
+		e.agent.SetInstructionOverride(nil)
 		return
 	}
 	a, ok := e.accounts.Authorize(msg.From.ID)
 	if !ok || a.Role == accounts.RoleOwner {
+		// The override is installed on the shared agent, so it must be
+		// cleared when the owner (or an unknown sender) runs — otherwise the
+		// previous account's identity note would leak into this run.
+		e.agent.SetInstructionOverride(nil)
 		return
 	}
 	name := a.DisplayName
@@ -573,16 +675,11 @@ func (e *Engine) runAgentContinue(ctx context.Context, msg channel.Message) {
 		return
 	}
 
-	// Pick up any model/provider change the owner made after the last error.
-	if err := e.reloadLLM(); err != nil {
-		_ = reply.SendText(ctx, "Could not load active model: "+err.Error()+"\n\nSelect a model with /models, then try Continue again.")
+	// Pick up any model/provider change made after the last error, honoring
+	// this sender's own model selection.
+	if err := e.ensureLLMFor(msg); err != nil {
+		_ = reply.SendText(ctx, "No usable model: "+err.Error()+"\n\nSelect a model with /models, then try Continue again.")
 		return
-	}
-	if e.providers != nil {
-		if _, _, err := e.providers.ActivePair(); err != nil {
-			_ = reply.SendText(ctx, "No LLM configured. Add a provider/model first, then Continue.")
-			return
-		}
 	}
 
 	agentCtx, cancel := context.WithCancel(ctx)
@@ -592,6 +689,7 @@ func (e *Engine) runAgentContinue(ctx context.Context, msg channel.Message) {
 		cancel:     cancel,
 		replyInbox: make(chan string),
 		done:       make(chan struct{}),
+		userID:     wizKey(msg),
 	}
 	releaseActive := e.setActive(run)
 	defer func() {
@@ -675,13 +773,17 @@ func (e *Engine) runAgentContinue(ctx context.Context, msg channel.Message) {
 	e.syncActiveProjectIfDirty(context.WithoutCancel(ctx))
 }
 
-func (e *Engine) stopAgent(ctx context.Context, cmd *channel.Command) {
+func (e *Engine) stopAgent(ctx context.Context, msg channel.Message, cmd *channel.Command) {
 	e.mu.Lock()
 	run := e.active
 	e.mu.Unlock()
 
 	if run == nil {
 		cmd.Result.Data = map[string]string{"text": "Nothing to cancel."}
+		return
+	}
+	if !e.mayControlRun(msg, run) {
+		cmd.Result.Data = map[string]string{"text": "🔒 The agent is working on another account's request. Only that person or an admin can stop it."}
 		return
 	}
 
@@ -732,6 +834,13 @@ func (e *Engine) RunScheduledTask(ctx context.Context, reply transport.Replier, 
 	e.mu.Unlock()
 	if busy {
 		return "", scheduler.ErrBusy
+	}
+
+	// Scheduled work runs with the global model and no per-sender identity
+	// note, whatever account used the agent last.
+	_ = e.reloadLLMFor("")
+	if e.agent != nil {
+		e.agent.SetInstructionOverride(nil)
 	}
 
 	agentCtx, cancel := context.WithCancel(ctx)

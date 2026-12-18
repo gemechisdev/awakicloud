@@ -197,12 +197,17 @@ func (c *Channel) handlePollAnswer(ctx context.Context, ans *models.PollAnswer) 
 	sess.mu.Unlock()
 }
 
-func (c *Channel) dispatchAgentAction(ctx context.Context, text string) {
+// dispatchAgentAction injects an agent-authored button's text as a user turn
+// from the person who tapped it, answered in the chat where it was tapped.
+func (c *Channel) dispatchAgentAction(ctx context.Context, chatID int64, from *models.User, text string) {
 	if text == "" {
 		return
 	}
 	c.handler(ctx, channel.Message{
-		Text:  text,
-		Reply: c.newReplier(c.ownerID),
+		Text:    text,
+		Reply:   c.newReplier(chatID),
+		From:    senderOf(from),
+		ChatID:  chatID,
+		IsGroup: chatID < 0,
 	})
 }

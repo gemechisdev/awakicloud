@@ -91,6 +91,33 @@ Inline menus cover the same flows (Settings → providers, MCP, skills, permissi
 
 ---
 
+## Accounts, roles & groups
+
+`TELEGRAM_OWNER_ID` is always the **owner**. The owner can authorize more people
+(requires the SQLite store) from **Settings → Accounts**, or with
+`/addaccount <id|@username> [admin|user]`, `/delaccount` and `/accounts`.
+An `@username` is held as *pending* and claimed on that person's first message.
+
+| Role | Can do |
+|---|---|
+| **owner** | Everything, including export/import and SSH/Git credentials (never shown to other roles) |
+| **admin** | Use the agent, manage accounts, delete shared providers, models, skills and MCP servers |
+| **user** | Use the agent; pick any existing model (own selection) or add providers/models; no deletes, sees only their own account |
+
+Behavior to know about:
+
+- Everyone shares one workspace and one running agent. While it is busy, other
+  accounts can only **queue** their message; only the person who started the run
+  (or an admin) can stop it or answer its questions.
+- Each account has its own wizard state and, optionally, its own model.
+- Replies, screens, button taps and scheduled-task output go to the chat they
+  came from (private chat or group).
+- In groups the bot answers authorized accounts only when mentioned
+  (`@yourbot`), replied to, or given a slash command (`/cmd` or `/cmd@yourbot`).
+  Messages from unauthorized members are ignored silently; unknown people in a
+  private chat get a short notice with a button to contact the owner.
+- Restoring an export never removes the env-configured owner.
+
 ## Permission modes
 
 | Mode | Behavior |

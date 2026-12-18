@@ -23,7 +23,7 @@ const (
 const maxUploadBytes = 50 << 20
 
 func (e *Engine) uiChatExport(ctx context.Context, msg channel.Message, ref string) {
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	info, err := e.resolveChatRef(ref)
 	if err != nil {
 		_ = msg.Reply.SendText(ctx, "That chat is no longer available.")

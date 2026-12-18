@@ -192,3 +192,97 @@ func TestPersistedRoundTrip(t *testing.T) {
 		t.Error("account must survive reload from persister")
 	}
 }
+
+func TestRestoreKeepsEnvOwner(t *testing.T) {
+	// A backup taken on another deployment does not contain this owner.
+	other := newTestManager(t)
+	if err := other.SeedOwner(99); err != nil {
+		t.Fatal(err)
+	}
+	snap, err := other.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m := newTestManager(t)
+	if err := m.SeedOwner(1); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Restore(snap); err != nil {
+		t.Fatal(err)
+	}
+	a, ok := m.Authorize(1)
+	if !ok || a.Role != RoleOwner {
+		t.Fatalf("env owner lost after restore: %+v ok=%v", a, ok)
+	}
+	if _, ok := m.Authorize(99); !ok {
+		t.Fatal("restored account missing")
+	}
+}
+
+func TestRestoreKeepsPending(t *testing.T) {
+	m := newTestManager(t)
+	_ = m.SeedOwner(1)
+	if _, err := m.AddByUsername("alice", RoleUser); err != nil {
+		t.Fatal(err)
+	}
+	snap, _ := m.Snapshot()
+	if err := m.Restore(snap); err != nil {
+		t.Fatal(err)
+	}
+	if len(m.PendingList()) != 1 {
+		t.Fatalf("pending dropped by restore: %v", m.PendingList())
+	}
+}
+
+func TestClaimDoesNotOverwriteExistingAccount(t *testing.T) {
+	m := newTestManager(t)
+	_ = m.SeedOwner(1)
+	if _, err := m.Add(5, "", "", RoleAdmin); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := m.AddByUsername("bob", RoleUser); err != nil {
+		t.Fatal(err)
+	}
+	a, ok := m.ClaimByUsername(5, "bob", "Bob")
+	if !ok {
+		t.Fatal("claim failed")
+	}
+	if a.Role != RoleAdmin {
+		t.Fatalf("claim downgraded an existing admin to %s", a.Role)
+	}
+	if len(m.PendingList()) != 0 {
+		t.Fatal("pending entry not consumed")
+	}
+}
+
+type failingPersister struct{ fakePersister }
+
+func (f *failingPersister) SaveAccounts([]Account, []PendingAccount) error {
+	return errSave
+}
+
+var errSave = errString("save failed")
+
+type errString string
+
+func (e errString) Error() string { return string(e) }
+
+func TestClaimRollsBackWhenSaveFails(t *testing.T) {
+	fp := &failingPersister{}
+	m, err := NewManager(fp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// seed pending directly (bypassing the failing persister)
+	m.pending["carol"] = PendingAccount{Username: "carol", Role: RoleUser}
+	if _, ok := m.ClaimByUsername(7, "carol", "Carol"); ok {
+		t.Fatal("claim reported success although it could not be saved")
+	}
+	if m.IsKnown(7) {
+		t.Fatal("unsaved account left active in memory")
+	}
+	if len(m.pending) != 1 {
+		t.Fatal("pending entry lost on failed save")
+	}
+}

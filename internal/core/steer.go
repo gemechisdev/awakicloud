@@ -59,6 +59,14 @@ func (s *steerState) takeOffer(id string) (channel.Message, bool) {
 	return o.Msg, true
 }
 
+// peekOffer returns a pending offer without consuming it.
+func (s *steerState) peekOffer(id string) (channel.Message, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	o, ok := s.offers[id]
+	return o.Msg, ok
+}
+
 func (s *steerState) enqueue(msg channel.Message) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -97,7 +105,7 @@ func (s *steerState) queueLen() int {
 }
 
 // offerSteerWhenBusy presents Stop vs Queue for a mid-run user message.
-func (e *Engine) offerSteerWhenBusy(ctx context.Context, msg channel.Message) {
+func (e *Engine) offerSteerWhenBusy(ctx context.Context, msg channel.Message, canStop bool) {
 	id := e.steer.putOffer(msg)
 	preview := strings.TrimSpace(msg.Text)
 	if preview == "" {
@@ -111,14 +119,20 @@ func (e *Engine) offerSteerWhenBusy(ctx context.Context, msg channel.Message) {
 		"⏳ Agent is busy.\n\nYour message:\n«%s»\n\nHow should I apply it?",
 		preview,
 	)
-	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
-		Text: text,
-		Rows: [][]channel.Button{
-			{{Text: "⏹ Stop & run now", CallbackData: "steer:now:" + id}},
-			{{Text: "📥 Queue after current", CallbackData: "steer:queue:" + id}},
-			{{Text: "❌ Dismiss", CallbackData: "steer:dismiss:" + id}},
-		},
-	})
+	rows := [][]channel.Button{}
+	if canStop {
+		rows = append(rows, []channel.Button{{Text: "⏹ Stop & run now", CallbackData: "steer:now:" + id}})
+	} else {
+		text = fmt.Sprintf(
+			"⏳ Agent is busy with another account's request.\n\nYour message:\n«%s»\n\nI can queue it to run next.",
+			preview,
+		)
+	}
+	rows = append(rows,
+		[]channel.Button{{Text: "📥 Queue after current", CallbackData: "steer:queue:" + id}},
+		[]channel.Button{{Text: "❌ Dismiss", CallbackData: "steer:dismiss:" + id}},
+	)
+	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: text, Rows: rows})
 }
 
 func (e *Engine) handleSteerCallback(ctx context.Context, msg channel.Message, data string) bool {
@@ -127,6 +141,13 @@ func (e *Engine) handleSteerCallback(ctx context.Context, msg channel.Message, d
 		return false
 	}
 	action, id := parts[1], parts[2]
+	// A pending choice belongs to the person whose message it holds (an
+	// admin may also act on it); other members of a group must not be able
+	// to queue, dismiss or force-run someone else's message.
+	if offer, ok := e.steer.peekOffer(id); ok && !e.mayActOnOffer(msg, offer) {
+		_ = msg.Reply.SendText(ctx, "🔒 That choice belongs to someone else.")
+		return true
+	}
 	switch action {
 	case "dismiss":
 		e.steer.takeOffer(id)
@@ -142,6 +163,13 @@ func (e *Engine) handleSteerCallback(ctx context.Context, msg channel.Message, d
 		_ = msg.Reply.SendText(ctx, fmt.Sprintf("📥 Queued (#%d). Will run after the current task finishes.", n))
 		return true
 	case "now":
+		e.mu.Lock()
+		cur := e.active
+		e.mu.Unlock()
+		if cur != nil && !e.mayControlRun(msg, cur) {
+			_ = msg.Reply.SendText(ctx, "🔒 Only the person who started the current run, or an admin, can stop it. Use Queue instead.")
+			return true
+		}
 		m, ok := e.steer.takeOffer(id)
 		if !ok {
 			_ = msg.Reply.SendText(ctx, "That choice expired. Send your message again.")

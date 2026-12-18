@@ -19,6 +19,9 @@ import (
 // ---------------------------------------------------------------------------
 
 func (e *Engine) uiExportStart(ctx context.Context, msg channel.Message) {
+	if e.requireOwner(ctx, msg) {
+		return
+	}
 	sel := map[string]bool{}
 	// Default: everything except chats & projects (can be large)
 	for _, c := range exim.AllCategories {
@@ -28,7 +31,7 @@ func (e *Engine) uiExportStart(ctx context.Context, msg channel.Message) {
 			sel[c] = true
 		}
 	}
-	e.ui.set(&uiWizard{
+	e.ui.set(wizKey(msg), &uiWizard{
 		Kind:         "export",
 		Step:         "cats",
 		SelectedCats: sel,
@@ -37,7 +40,10 @@ func (e *Engine) uiExportStart(ctx context.Context, msg channel.Message) {
 }
 
 func (e *Engine) uiExportCats(ctx context.Context, msg channel.Message) {
-	w := e.ui.get()
+	if e.requireOwner(ctx, msg) {
+		return
+	}
+	w := e.ui.get(wizKey(msg))
 	if w == nil || w.Kind != "export" {
 		return
 	}
@@ -75,25 +81,31 @@ func (e *Engine) uiExportCats(ctx context.Context, msg channel.Message) {
 }
 
 func (e *Engine) uiExportToggle(ctx context.Context, msg channel.Message, cat string) {
+	if e.requireOwner(ctx, msg) {
+		return
+	}
 	e.ui.mu.Lock()
-	if e.ui.wizard != nil && e.ui.wizard.Kind == "export" {
-		if e.ui.wizard.SelectedCats == nil {
-			e.ui.wizard.SelectedCats = map[string]bool{}
+	if e.ui.wizards[wizKey(msg)] != nil && e.ui.wizards[wizKey(msg)].Kind == "export" {
+		if e.ui.wizards[wizKey(msg)].SelectedCats == nil {
+			e.ui.wizards[wizKey(msg)].SelectedCats = map[string]bool{}
 		}
-		e.ui.wizard.SelectedCats[cat] = !e.ui.wizard.SelectedCats[cat]
+		e.ui.wizards[wizKey(msg)].SelectedCats[cat] = !e.ui.wizards[wizKey(msg)].SelectedCats[cat]
 	}
 	e.ui.mu.Unlock()
 	e.uiExportCats(ctx, msg)
 }
 
 func (e *Engine) uiExportSetAll(ctx context.Context, msg channel.Message, on bool) {
+	if e.requireOwner(ctx, msg) {
+		return
+	}
 	e.ui.mu.Lock()
-	if e.ui.wizard != nil && e.ui.wizard.Kind == "export" {
-		if e.ui.wizard.SelectedCats == nil {
-			e.ui.wizard.SelectedCats = map[string]bool{}
+	if e.ui.wizards[wizKey(msg)] != nil && e.ui.wizards[wizKey(msg)].Kind == "export" {
+		if e.ui.wizards[wizKey(msg)].SelectedCats == nil {
+			e.ui.wizards[wizKey(msg)].SelectedCats = map[string]bool{}
 		}
 		for _, c := range exim.AllCategories {
-			e.ui.wizard.SelectedCats[c] = on
+			e.ui.wizards[wizKey(msg)].SelectedCats[c] = on
 		}
 	}
 	e.ui.mu.Unlock()
@@ -101,7 +113,10 @@ func (e *Engine) uiExportSetAll(ctx context.Context, msg channel.Message, on boo
 }
 
 func (e *Engine) uiExportRun(ctx context.Context, msg channel.Message) {
-	w := e.ui.get()
+	if e.requireOwner(ctx, msg) {
+		return
+	}
+	w := e.ui.get(wizKey(msg))
 	if w == nil || w.Kind != "export" {
 		return
 	}
@@ -155,7 +170,7 @@ func (e *Engine) uiExportRun(ctx context.Context, msg channel.Message) {
 		_ = msg.Reply.SendText(ctx, "Failed to send file: "+err.Error())
 		return
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 }
 
 // ---------------------------------------------------------------------------
@@ -163,7 +178,10 @@ func (e *Engine) uiExportRun(ctx context.Context, msg channel.Message) {
 // ---------------------------------------------------------------------------
 
 func (e *Engine) uiImportStart(ctx context.Context, msg channel.Message) {
-	e.ui.set(&uiWizard{
+	if e.requireOwner(ctx, msg) {
+		return
+	}
+	e.ui.set(wizKey(msg), &uiWizard{
 		Kind: "import",
 		Step: "wait_file",
 	})
@@ -180,7 +198,7 @@ func (e *Engine) uiImportStart(ctx context.Context, msg channel.Message) {
 // tryImportAttachment is called from message handling when an attachment arrives
 // while the import wizard is waiting for a file.
 func (e *Engine) tryImportAttachment(ctx context.Context, msg channel.Message) bool {
-	w := e.ui.get()
+	w := e.ui.get(wizKey(msg))
 	if w == nil || w.Kind != "import" || w.Step != "wait_file" {
 		return false
 	}
@@ -206,7 +224,7 @@ func (e *Engine) tryImportAttachment(ctx context.Context, msg channel.Message) b
 	for _, c := range man.Categories {
 		sel[c] = true
 	}
-	e.ui.set(&uiWizard{
+	e.ui.set(wizKey(msg), &uiWizard{
 		Kind:         "import",
 		Step:         "cats",
 		SelectedCats: sel,
@@ -226,7 +244,10 @@ func (e *Engine) tryImportAttachment(ctx context.Context, msg channel.Message) b
 }
 
 func (e *Engine) uiImportCats(ctx context.Context, msg channel.Message, header string) {
-	w := e.ui.get()
+	if e.requireOwner(ctx, msg) {
+		return
+	}
+	w := e.ui.get(wizKey(msg))
 	if w == nil || w.Kind != "import" {
 		return
 	}
@@ -278,28 +299,37 @@ func categoryInPending(w *uiWizard, cat string) bool {
 }
 
 func (e *Engine) uiImportToggle(ctx context.Context, msg channel.Message, cat string) {
+	if e.requireOwner(ctx, msg) {
+		return
+	}
 	e.ui.mu.Lock()
-	if e.ui.wizard != nil && e.ui.wizard.Kind == "import" {
-		if e.ui.wizard.SelectedCats == nil {
-			e.ui.wizard.SelectedCats = map[string]bool{}
+	if e.ui.wizards[wizKey(msg)] != nil && e.ui.wizards[wizKey(msg)].Kind == "import" {
+		if e.ui.wizards[wizKey(msg)].SelectedCats == nil {
+			e.ui.wizards[wizKey(msg)].SelectedCats = map[string]bool{}
 		}
-		e.ui.wizard.SelectedCats[cat] = !e.ui.wizard.SelectedCats[cat]
+		e.ui.wizards[wizKey(msg)].SelectedCats[cat] = !e.ui.wizards[wizKey(msg)].SelectedCats[cat]
 	}
 	e.ui.mu.Unlock()
 	e.uiImportCats(ctx, msg, "")
 }
 
 func (e *Engine) uiImportToggleMode(ctx context.Context, msg channel.Message) {
+	if e.requireOwner(ctx, msg) {
+		return
+	}
 	e.ui.mu.Lock()
-	if e.ui.wizard != nil && e.ui.wizard.Kind == "import" {
-		e.ui.wizard.Overwrite = !e.ui.wizard.Overwrite
+	if e.ui.wizards[wizKey(msg)] != nil && e.ui.wizards[wizKey(msg)].Kind == "import" {
+		e.ui.wizards[wizKey(msg)].Overwrite = !e.ui.wizards[wizKey(msg)].Overwrite
 	}
 	e.ui.mu.Unlock()
 	e.uiImportCats(ctx, msg, "")
 }
 
 func (e *Engine) uiImportRun(ctx context.Context, msg channel.Message) {
-	w := e.ui.get()
+	if e.requireOwner(ctx, msg) {
+		return
+	}
+	w := e.ui.get(wizKey(msg))
 	if w == nil || w.Kind != "import" || len(w.PendingData) == 0 {
 		_ = msg.Reply.SendText(ctx, "No package loaded. Start Import again and send the ZIP.")
 		return
@@ -321,7 +351,7 @@ func (e *Engine) uiImportRun(ctx context.Context, msg channel.Message) {
 		Categories: cats,
 		Overwrite:  w.Overwrite,
 	})
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if err != nil {
 		_ = msg.Reply.SendText(ctx, "Import failed: "+err.Error())
 		return

@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/channel/telegram/rich"
 	"github.com/gemechischala/awaki/internal/providers"
@@ -22,8 +23,8 @@ const (
 	navFiles    = "🗃️ Files"
 )
 
-func mainMenuKeyboard(current string) channel.KeyboardMessage {
-	return channel.KeyboardMessage{
+func mainMenuKeyboard(current string, ownerID int64) channel.KeyboardMessage {
+	km := channel.KeyboardMessage{
 		Text: "👋 **Welcome to Awaki**\n\n" +
 			"Your self-hosted AI agent on Telegram.\n\n" +
 			current +
@@ -59,20 +60,28 @@ func mainMenuKeyboard(current string) channel.KeyboardMessage {
 				{Text: "📂 Files", CallbackData: "files:d:0"},
 				{Text: "🛡️ Mode", CallbackData: "ui:mode"},
 			},
-			{
-				{Text: "👨‍💻 Developer", URL: "tg://user?id=8345389653"},
-			},
 		},
-		RowTitles: map[int]string{0: "Chat & projects", 2: "Setup", 3: "Work", 5: "Help"},
+		RowTitles: map[int]string{0: "Chat & projects", 2: "Setup", 3: "Work"},
 		ReplyKeyboard: [][]string{
 			{navNewChat, navChats, navFiles},
 			{navProjects, navSettings, navProfile},
 		},
 	}
+	// The contact button points at the configured owner, not a fixed account.
+	if ownerID != 0 {
+		km.Rows = append(km.Rows, []channel.Button{
+			{Text: "👨‍💻 Developer", URL: fmt.Sprintf("tg://user?id=%d", ownerID)},
+		})
+		km.RowTitles[5] = "Help"
+	}
+	return km
 }
 
-func settingsKeyboard() channel.KeyboardMessage {
-	return channel.KeyboardMessage{
+// settingsKeyboard builds the Settings screen. Secrets-bearing areas (SSH /
+// Git credentials, data export and import) are owner-only, so they are not
+// even shown to other accounts.
+func settingsKeyboard(isOwner bool) channel.KeyboardMessage {
+	km := channel.KeyboardMessage{
 		Text: "⚙️ Settings\n\nConfigure AI providers, models, and agent identity.",
 		Rows: [][]channel.Button{
 			// 2-per-row, grouped by related actions.
@@ -87,6 +96,12 @@ func settingsKeyboard() channel.KeyboardMessage {
 		},
 		RowTitles: map[int]string{0: "AI & tools", 2: "Access & permissions", 3: "Workspace", 4: "Automation & credentials", 5: "Agent identity", 6: "Data", 7: "Go to"},
 	}
+	if !isOwner {
+		km.Rows[4] = []channel.Button{{Text: "⏰ Schedules / reminders", CallbackData: "ui:schedules"}}
+		km.Rows = append(km.Rows[:6], km.Rows[7:]...) // drop the Data row
+		km.RowTitles = map[int]string{0: "AI & tools", 2: "Access & permissions", 3: "Workspace", 4: "Automation", 5: "Agent identity", 6: "Go to"}
+	}
+	return km
 }
 
 type keyboardSender interface {
@@ -98,13 +113,14 @@ type keyboardSender interface {
 }
 
 func (e *Engine) uiHome(ctx context.Context, msg channel.Message) {
-	e.ui.clear()
-	e.deliverKeyboard(ctx, msg, mainMenuKeyboard(e.currentLine()))
+	e.ui.clear(wizKey(msg))
+	e.deliverKeyboard(ctx, msg, mainMenuKeyboard(e.currentLine(), e.ownerID))
 }
 
 func (e *Engine) uiSettings(ctx context.Context, msg channel.Message) {
-	e.ui.clear()
-	e.deliverKeyboard(ctx, msg, settingsKeyboard())
+	e.ui.clear(wizKey(msg))
+	a, ok := e.accountOf(msg)
+	e.deliverKeyboard(ctx, msg, settingsKeyboard(ok && a.Role == accounts.RoleOwner))
 }
 
 func (e *Engine) uiProfile(ctx context.Context, msg channel.Message) {
@@ -154,6 +170,9 @@ func (e *Engine) currentLine() string {
 }
 
 func (e *Engine) deliverKeyboard(ctx context.Context, msg channel.Message, km channel.KeyboardMessage) {
+	if km.ChatID == 0 {
+		km.ChatID = msg.ChatID // answer in the chat the request came from
+	}
 	if ks, ok := e.ch.(keyboardSender); ok {
 		// Use rich screens for substantial content; fall back to plain for short text.
 		if rich.IsRichWorthy(km.Text) {

@@ -182,7 +182,7 @@ func (e *Engine) cmdUpgradeProject(ctx context.Context, msg channel.Message, nam
 		name = ch.Title
 	}
 	if strings.TrimSpace(name) == "" {
-		e.ui.set(&uiWizard{Kind: "upgrade_project", Step: "name", Draft: map[string]string{}})
+		e.ui.set(wizKey(msg), &uiWizard{Kind: "upgrade_project", Step: "name", Draft: map[string]string{}})
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "📁 Upgrade chat → project\n\nSend a name for this project.\nCurrent workspace files will be copied into the project and synced.",
 			Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:home"}}},

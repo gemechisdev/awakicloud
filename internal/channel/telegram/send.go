@@ -227,9 +227,9 @@ func (c *Channel) sendOrEditKeyboard(ctx context.Context, chatID int64, editMsgI
 }
 
 // SendKeyboardToOwner implements core.keyboardSender for UI screens.
-// Delivery target: the per-request chat set by SetChatTarget, else owner.
+// Delivery target: the chat on the request context (or km.ChatID), else owner.
 func (c *Channel) SendKeyboardToOwner(ctx context.Context, km channel.KeyboardMessage) {
-	target := c.chatTargetLocked()
+	target := c.chatTargetFor(ctx)
 	if km.ChatID != 0 {
 		target = km.ChatID
 	}
@@ -243,7 +243,7 @@ func (c *Channel) SendKeyboardToOwner(ctx context.Context, km channel.KeyboardMe
 // "Navigation" message so the persistent bottom bar is refreshed for every
 // screen — otherwise Telegram keeps the client-cached old keyboard forever.
 func (c *Channel) SendRichScreen(ctx context.Context, km channel.KeyboardMessage, editMsgID int) (int, error) {
-	target := c.chatTargetLocked()
+	target := c.chatTargetFor(ctx)
 	if km.ChatID != 0 {
 		target = km.ChatID
 	}
@@ -257,7 +257,7 @@ func (c *Channel) SendRichScreen(ctx context.Context, km channel.KeyboardMessage
 
 // SendOrEditKeyboardToOwner edits the callback message when editMsgID > 0.
 func (c *Channel) SendOrEditKeyboardToOwner(ctx context.Context, editMsgID int, km channel.KeyboardMessage) {
-	target := c.chatTargetLocked()
+	target := c.chatTargetFor(ctx)
 	if km.ChatID != 0 {
 		target = km.ChatID
 	}

@@ -57,7 +57,7 @@ func TestSSHAddIdentityFlow(t *testing.T) {
 	h := sshHarness(t)
 
 	h.tap("ui:sshadd")
-	if w := h.e.ui.get(); w == nil || w.Kind != "ssh_add" || w.Step != "host" {
+	if w := h.e.ui.get(0); w == nil || w.Kind != "ssh_add" || w.Step != "host" {
 		t.Fatalf("ui:sshadd did not start the wizard: %+v", w)
 	}
 
@@ -66,17 +66,17 @@ func TestSSHAddIdentityFlow(t *testing.T) {
 	h.typeText("-")                      // user → git
 	h.typeText("-----BEGIN OPENSSH PRIVATE KEY-----\nZZZ\n-----END OPENSSH PRIVATE KEY-----")
 
-	if w := h.e.ui.get(); w == nil || w.Step != "public_key" {
+	if w := h.e.ui.get(0); w == nil || w.Step != "public_key" {
 		t.Fatalf("expected public_key step, got %+v", w)
 	}
 	// Public key is optional — leave it and Skip.
 	h.tap("ui:sshskip")
-	if w := h.e.ui.get(); w == nil || w.Step != "meta" {
+	if w := h.e.ui.get(0); w == nil || w.Step != "meta" {
 		t.Fatalf("Skip on public_key should reach the meta step, got %+v", w)
 	}
 	// Metadata is optional — Skip saves the identity.
 	h.tap("ui:sshskip")
-	if h.e.ui.get() != nil {
+	if h.e.ui.get(0) != nil {
 		t.Fatal("wizard still active after final Skip")
 	}
 
@@ -125,7 +125,7 @@ func TestSSHCancelMidFlowIsSafe(t *testing.T) {
 	h.typeText("github.com")
 
 	h.tap("ui:ssh") // the Cancel button
-	if h.e.ui.get() != nil {
+	if h.e.ui.get(0) != nil {
 		t.Fatal("Cancel did not clear the active wizard")
 	}
 	if got := kbButtons(h.ch.last()); !strings.Contains(got, "ui:sshadd") {
@@ -143,7 +143,7 @@ func TestButtonTapNeverAnswersWizardStep(t *testing.T) {
 	// stored as the host value.
 	h.tap("ui:settings")
 
-	if h.e.ui.get() != nil {
+	if h.e.ui.get(0) != nil {
 		t.Fatal("a ui: callback while a wizard is active was swallowed by the wizard")
 	}
 }

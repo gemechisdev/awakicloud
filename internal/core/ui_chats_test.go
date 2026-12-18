@@ -438,7 +438,7 @@ func TestRenameChatViaWizardAndCommand(t *testing.T) {
 	ref := chatRef(h.active().ID)
 
 	h.tap("ui:cren:" + ref)
-	if h.e.ui.get() == nil || h.e.ui.get().Kind != "rename_chat" {
+	if h.e.ui.get(0) == nil || h.e.ui.get(0).Kind != "rename_chat" {
 		t.Fatal("rename wizard not started")
 	}
 	m := h.msg()
@@ -502,8 +502,8 @@ func TestProjectCreateWizardThenChatAndRename(t *testing.T) {
 	h := newHarness(t)
 	h.mkProject("Existing")
 	h.tap("ui:ncp") // New project & start
-	if w := h.e.ui.get(); w == nil || w.Kind != "new_project" || w.Draft["then"] != "chat" {
-		t.Fatalf("wizard: %+v", h.e.ui.get())
+	if w := h.e.ui.get(0); w == nil || w.Kind != "new_project" || w.Draft["then"] != "chat" {
+		t.Fatalf("wizard: %+v", h.e.ui.get(0))
 	}
 	m := h.msg()
 	m.Text = "Telebirr Mini App"

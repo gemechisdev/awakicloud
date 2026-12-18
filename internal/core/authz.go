@@ -14,10 +14,9 @@ import (
 // multi-account mode is off or the sender is unknown.
 func (e *Engine) accountOf(msg channel.Message) (accounts.Account, bool) {
 	if e.accounts == nil {
-		if e.ownerID != 0 {
-			return accounts.Account{UserID: e.ownerID, Role: accounts.RoleOwner}, true
-		}
-		return accounts.Account{}, false
+		// Single-owner mode: whoever reaches the engine is the owner (the
+		// channel layer already filtered to the owner).
+		return accounts.Account{UserID: e.ownerID, Role: accounts.RoleOwner}, true
 	}
 	if msg.From == nil {
 		return accounts.Account{}, false
@@ -53,4 +52,29 @@ func (e *Engine) requireOwner(ctx context.Context, msg channel.Message) bool {
 	}
 	_ = msg.Reply.SendText(ctx, "🔒 This command is restricted to the owner.")
 	return true
+}
+
+// ownsRun reports whether the sender started the active run (or the run has
+// no recorded owner, e.g. a scheduled task).
+func (e *Engine) ownsRun(msg channel.Message, run *activeRun) bool {
+	return run == nil || run.userID == 0 || wizKey(msg) == run.userID
+}
+
+// mayControlRun reports whether the sender may stop the active run: its
+// owner, or an admin/owner account.
+func (e *Engine) mayControlRun(msg channel.Message, run *activeRun) bool {
+	if e.ownsRun(msg, run) {
+		return true
+	}
+	a, ok := e.accountOf(msg)
+	return ok && e.canAdmin(a)
+}
+
+// mayActOnOffer reports whether the sender may act on a pending steer offer.
+func (e *Engine) mayActOnOffer(msg channel.Message, offer channel.Message) bool {
+	if offer.From == nil || wizKey(msg) == offer.From.ID {
+		return true
+	}
+	a, ok := e.accountOf(msg)
+	return ok && e.canAdmin(a)
 }

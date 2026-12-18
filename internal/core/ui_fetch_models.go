@@ -87,7 +87,7 @@ func (e *Engine) uiFetchModels(ctx context.Context, msg channel.Message, provide
 		_ = msg.Reply.SendText(ctx, "Provider not found.")
 		return
 	}
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	_ = msg.Reply.SendText(ctx, "🔄 Fetching models from "+p.Name+"…")
 	list, err := providers.FetchModels(ctx, p)
 	if err != nil {
@@ -109,14 +109,14 @@ func (e *Engine) uiFetchModels(ctx context.Context, msg channel.Message, provide
 		f.Selected[m.ModelID] = true
 	}
 	w := &uiWizard{Kind: "fetch_models", ProviderID: providerID, Fetch: f}
-	e.ui.set(w)
+	e.ui.set(wizKey(msg), w)
 	e.uiFetchRender(ctx, msg, w)
 }
 
 func (e *Engine) uiFetchRender(ctx context.Context, msg channel.Message, w *uiWizard) {
 	f := w.Fetch
 	items, total, pages := f.pageItems()
-	e.ui.set(w)
+	e.ui.set(wizKey(msg), w)
 	add, remove := f.diff()
 	selected := 0
 	for _, m := range f.List {
@@ -175,7 +175,7 @@ func (e *Engine) uiFetchRender(ctx context.Context, msg channel.Message, w *uiWi
 
 // uiFetchAction handles ui:fm:<sid>:<action [arg]>.
 func (e *Engine) uiFetchAction(ctx context.Context, msg channel.Message, sid, action string) {
-	w := e.ui.get()
+	w := e.ui.get(wizKey(msg))
 	fields := strings.Fields(action)
 	if w == nil || w.Kind != "fetch_models" || w.Fetch == nil || w.Fetch.SID != sid || len(fields) == 0 {
 		_ = msg.Reply.SendText(ctx, "This list has expired. Open the provider and tap Fetch models again.")
@@ -201,13 +201,13 @@ func (e *Engine) uiFetchAction(ctx context.Context, msg channel.Message, sid, ac
 	case "q":
 		f.Query, f.Page = "", 0
 	case "x":
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		e.uiProviderDetail(ctx, msg, w.ProviderID, 0)
 		return
 	case "save":
 		add, remove := f.diff()
 		added, removed, err := e.providers.SyncModels(w.ProviderID, add, remove)
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		note := fmt.Sprintf("✅ Models saved: %d added, %d removed.", added, removed)
 		if err != nil {
 			note = "Save failed: " + err.Error()

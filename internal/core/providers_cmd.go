@@ -174,6 +174,9 @@ func (e *Engine) handleProviderCallback(ctx context.Context, msg channel.Message
 	}
 	switch parts[0] + ":" + parts[1] {
 	case "prv:del":
+		if e.requireAdmin(ctx, msg) {
+			return true
+		}
 		id := parts[2]
 		if err := e.providers.DeleteProvider(id); err != nil {
 			_ = msg.Reply.SendText(ctx, "Delete failed: "+err.Error())
@@ -218,6 +221,9 @@ func (e *Engine) handleProviderCallback(ctx context.Context, msg channel.Message
 		m, p, _ := e.providers.ActivePair()
 		_ = msg.Reply.SendText(ctx, fmt.Sprintf("Active model: %s via %s\n%s", m.DisplayName, p.Name, p.BaseURL))
 	case "mdl:del":
+		if e.requireAdmin(ctx, msg) {
+			return true
+		}
 		id := parts[2]
 		if err := e.providers.DeleteModel(id); err != nil {
 			_ = msg.Reply.SendText(ctx, err.Error())

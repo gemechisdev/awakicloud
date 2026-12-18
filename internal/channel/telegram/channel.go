@@ -40,12 +40,6 @@ type Channel struct {
 	// unauthorized rate limiting: user id → last notice time
 	lastNotice map[int64]time.Time
 
-	// chatTarget is the chat that UI keyboard/rich screens target. Set per
-	// request by the engine (multi-account / group chats); 0 falls back to
-	// the owner's private chat.
-	chatTarget int64
-	chatMu     sync.Mutex
-
 	// msgSerial keeps ordinary (non-command, non-callback) messages in order
 	// while commands and button taps run concurrently on other workers.
 	msgSerial sync.Mutex
@@ -95,22 +89,13 @@ func New(token string, ownerID int64) (*Channel, error) {
 // platform only retires the previous instance when this one can take over.
 func (c *Channel) SetOnReady(fn func()) { c.onReady = fn }
 
-// SetChatTarget tells the channel where to deliver UI screens until the next
-// change. The engine sets this for every incoming dispatch (msg.ChatID); 0
-// or unset means "owner's private chat".
-func (c *Channel) SetChatTarget(chatID int64) {
-	c.chatMu.Lock()
-	c.chatTarget = chatID
-	c.chatMu.Unlock()
-}
-
-// chatTargetLocked returns the effective screen target: the per-request chat
-// when set, otherwise the owner's private chat.
-func (c *Channel) chatTargetLocked() int64 {
-	c.chatMu.Lock()
-	defer c.chatMu.Unlock()
-	if c.chatTarget != 0 {
-		return c.chatTarget
+// chatTargetFor returns the effective screen target: the chat recorded on the
+// request context (transport.WithChatTarget), otherwise the owner's private
+// chat. It is derived per request, so concurrent chats can never steal each
+// other's screens.
+func (c *Channel) chatTargetFor(ctx context.Context) int64 {
+	if id, ok := transport.ChatTargetFromContext(ctx); ok {
+		return id
 	}
 	return c.ownerID
 }
@@ -213,6 +198,12 @@ func (c *Channel) OwnerID() int64 { return c.ownerID }
 
 func (c *Channel) OwnerReplier() transport.Replier {
 	return c.newReplier(c.ownerID)
+}
+
+// ReplierFor returns a replier that answers in the given chat (used to
+// deliver scheduled-task output to the chat that created the schedule).
+func (c *Channel) ReplierFor(chatID int64) transport.Replier {
+	return c.newReplier(chatID)
 }
 
 func (c *Channel) newReplier(chatID int64) *replier {

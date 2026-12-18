@@ -47,6 +47,7 @@ type Persister interface {
 
 type Manager struct {
 	mu      sync.RWMutex
+	ownerID int64 // env-configured owner; re-asserted after Restore
 	byID    map[int64]*Account
 	pending map[string]PendingAccount // lower(username) → pending
 	persist Persister
@@ -93,19 +94,33 @@ func (m *Manager) SeedOwner(userID int64) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if a, ok := m.byID[userID]; ok {
-		if a.Role != RoleOwner {
-			a.Role = RoleOwner // repair: env owner outranks stored role
-			return m.saveLocked()
-		}
-		return nil
+	m.ownerID = userID
+	if m.ensureOwnerLocked() {
+		return m.saveLocked()
 	}
-	m.byID[userID] = &Account{
-		UserID:    userID,
+	return nil
+}
+
+// ensureOwnerLocked makes sure the env owner exists with the owner role,
+// enabled. It reports whether anything changed. Caller holds m.mu.
+func (m *Manager) ensureOwnerLocked() bool {
+	if m.ownerID == 0 {
+		return false
+	}
+	if a, ok := m.byID[m.ownerID]; ok {
+		if a.Role == RoleOwner && !a.Disabled {
+			return false
+		}
+		a.Role = RoleOwner // repair: env owner outranks stored role
+		a.Disabled = false
+		return true
+	}
+	m.byID[m.ownerID] = &Account{
+		UserID:    m.ownerID,
 		Role:      RoleOwner,
 		CreatedAt: time.Now().UTC(),
 	}
-	return m.saveLocked()
+	return true
 }
 
 // Authorize resolves a sender. ok=false means the user is not authorized.
@@ -172,11 +187,29 @@ func (m *Manager) ClaimByUsername(userID int64, username, displayName string) (A
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	p, ok := m.pending[strings.ToLower(username)]
+	key := strings.ToLower(username)
+	p, ok := m.pending[key]
 	if !ok {
 		return Account{}, false
 	}
-	delete(m.pending, strings.ToLower(username))
+	delete(m.pending, key)
+	prev, existed := m.byID[userID]
+	if existed {
+		// Already has an account: never overwrite its role/created time
+		// from a pending handle; just consume the pending entry and learn
+		// the handle/display name.
+		if prev.Username == "" {
+			prev.Username = username
+		}
+		if prev.DisplayName == "" {
+			prev.DisplayName = displayName
+		}
+		if err := m.saveLocked(); err != nil {
+			m.pending[key] = p
+			return Account{}, false
+		}
+		return *prev, true
+	}
 	a := Account{
 		UserID:      userID,
 		Username:    username,
@@ -185,7 +218,12 @@ func (m *Manager) ClaimByUsername(userID int64, username, displayName string) (A
 		CreatedAt:   time.Now().UTC(),
 	}
 	m.byID[userID] = &a
-	_ = m.saveLocked()
+	if err := m.saveLocked(); err != nil {
+		// Not persisted: roll back so memory and storage never disagree.
+		delete(m.byID, userID)
+		m.pending[key] = p
+		return Account{}, false
+	}
 	return a, true
 }
 
@@ -204,11 +242,15 @@ func (m *Manager) RemovePending(username string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	key := strings.ToLower(strings.TrimPrefix(strings.TrimSpace(username), "@"))
-	if _, ok := m.pending[key]; !ok {
+	p, ok := m.pending[key]
+	if !ok {
 		return false
 	}
 	delete(m.pending, key)
-	_ = m.saveLocked()
+	if err := m.saveLocked(); err != nil {
+		m.pending[key] = p
+		return false
+	}
 	return true
 }
 
@@ -416,8 +458,8 @@ func (m *Manager) Snapshot() ([]byte, error) {
 	return json.Marshal(map[string]any{"accounts": list})
 }
 
-// Restore replaces accounts from an export payload. Owner rows from the env
-// are re-seeded by SeedOwner after restore, so they cannot be lost.
+// Restore replaces accounts from an export payload. The env owner (see
+// SeedOwner) is re-asserted as part of the restore, so it cannot be lost.
 func (m *Manager) Restore(raw []byte) error {
 	var payload struct {
 		Accounts []Account `json:"accounts"`
@@ -427,12 +469,21 @@ func (m *Manager) Restore(raw []byte) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	prevByID := m.byID
 	m.byID = make(map[int64]*Account, len(payload.Accounts))
 	for i := range payload.Accounts {
 		a := payload.Accounts[i]
 		m.byID[a.UserID] = &a
 	}
-	// pending list is intentionally not part of exports
-	m.pending = map[string]PendingAccount{}
-	return m.saveLocked()
+	// The env-configured owner must survive any restore (a backup from
+	// another deployment may not contain it), otherwise the deployer would
+	// be locked out until the next restart.
+	m.ensureOwnerLocked()
+	// Pending @username entries are deployment-local and not part of
+	// exports; keep whatever is pending right now.
+	if err := m.saveLocked(); err != nil {
+		m.byID = prevByID
+		return err
+	}
+	return nil
 }

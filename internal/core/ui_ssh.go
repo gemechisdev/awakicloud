@@ -12,7 +12,10 @@ import (
 )
 
 func (e *Engine) uiSSHBoard(ctx context.Context, msg channel.Message) {
-	e.ui.clear()
+	if e.requireOwner(ctx, msg) {
+		return
+	}
+	e.ui.clear(wizKey(msg))
 	if e.ssh == nil {
 		_ = msg.Reply.SendText(ctx, "SSH credentials are not available.")
 		return
@@ -75,6 +78,9 @@ func (e *Engine) uiSSHBoard(ctx context.Context, msg channel.Message) {
 }
 
 func (e *Engine) uiSSHDetail(ctx context.Context, msg channel.Message, idKey string) {
+	if e.requireOwner(ctx, msg) {
+		return
+	}
 	if e.ssh == nil {
 		return
 	}
@@ -117,6 +123,9 @@ func (e *Engine) uiSSHDetail(ctx context.Context, msg channel.Message, idKey str
 }
 
 func (e *Engine) uiSSHRemove(ctx context.Context, msg channel.Message, idKey string) {
+	if e.requireOwner(ctx, msg) {
+		return
+	}
 	if e.ssh == nil {
 		return
 	}
@@ -129,7 +138,10 @@ func (e *Engine) uiSSHRemove(ctx context.Context, msg channel.Message, idKey str
 }
 
 func (e *Engine) uiStartAddSSH(ctx context.Context, msg channel.Message) {
-	e.ui.set(&uiWizard{Kind: "ssh_add", Step: "host", Draft: map[string]string{}})
+	if e.requireOwner(ctx, msg) {
+		return
+	}
+	e.ui.set(wizKey(msg), &uiWizard{Kind: "ssh_add", Step: "host", Draft: map[string]string{}})
 	e.sendSSHStep(ctx, msg,
 		"🔑 Add SSH identity — Step 1/6\n\n"+
 			"Host alias (what you type in git URLs).\n\n"+
@@ -164,13 +176,13 @@ func (e *Engine) sendSSHStep(ctx context.Context, msg channel.Message, text stri
 // Steps: host → hostname → user → private_key → public_key → meta → done
 func (e *Engine) wizardAddSSH(ctx context.Context, msg channel.Message, w *uiWizard, text string) bool {
 	if e.ssh == nil {
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		_ = msg.Reply.SendText(ctx, "SSH credentials are not available.")
 		return true
 	}
 	lower := strings.ToLower(strings.TrimSpace(text))
 	if lower == "cancel" || lower == "/cancel" {
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		_ = msg.Reply.SendText(ctx, "Cancelled.")
 		e.uiSSHBoard(ctx, msg)
 		return true
@@ -190,8 +202,8 @@ func (e *Engine) wizardAddSSH(ctx context.Context, msg channel.Message, w *uiWiz
 			e.sendSSHStep(ctx, msg, "Host alias cannot be empty. Send it again, or tap Cancel.", nil)
 			return true
 		}
-		e.ui.setDraft("host", host)
-		e.ui.setStep("hostname")
+		e.ui.setDraft(wizKey(msg), "host", host)
+		e.ui.setStep(wizKey(msg), "hostname")
 		e.sendSSHStep(ctx, msg,
 			"Step 2/6 — HostName (real server).\n\n"+
 				"Usually `github.com`. Send that, or another hostname.\n"+
@@ -205,8 +217,8 @@ func (e *Engine) wizardAddSSH(ctx context.Context, msg channel.Message, w *uiWiz
 		if hn == "" || hn == "-" {
 			hn = "github.com"
 		}
-		e.ui.setDraft("hostname", hn)
-		e.ui.setStep("user")
+		e.ui.setDraft(wizKey(msg), "hostname", hn)
+		e.ui.setStep(wizKey(msg), "user")
 		e.sendSSHStep(ctx, msg,
 			"Step 3/6 — SSH user.\n\n"+
 				"For GitHub this is always `git`. Send `git` or `-` for default.",
@@ -219,8 +231,8 @@ func (e *Engine) wizardAddSSH(ctx context.Context, msg channel.Message, w *uiWiz
 		if user == "" || user == "-" {
 			user = "git"
 		}
-		e.ui.setDraft("user", user)
-		e.ui.setStep("private_key")
+		e.ui.setDraft(wizKey(msg), "user", user)
+		e.ui.setStep(wizKey(msg), "private_key")
 		e.sendSSHStep(ctx, msg,
 			"Step 4/6 — Private key.\n\n"+
 				"Paste the full private key (including BEGIN/END lines),\n"+
@@ -236,8 +248,8 @@ func (e *Engine) wizardAddSSH(ctx context.Context, msg channel.Message, w *uiWiz
 			e.sendSSHStep(ctx, msg, "Private key is empty. Paste the key or upload the file.", nil)
 			return true
 		}
-		e.ui.setDraft("private_key", priv)
-		e.ui.setStep("public_key")
+		e.ui.setDraft(wizKey(msg), "private_key", priv)
+		e.ui.setStep(wizKey(msg), "public_key")
 		e.sendSSHStep(ctx, msg,
 			"Step 5/6 — Public key (optional).\n\n"+
 				"Paste the `.pub` line, upload the file, or tap Skip.\n"+
@@ -251,8 +263,8 @@ func (e *Engine) wizardAddSSH(ctx context.Context, msg channel.Message, w *uiWiz
 		if pub == "-" {
 			pub = ""
 		}
-		e.ui.setDraft("public_key", pub)
-		e.ui.setStep("meta")
+		e.ui.setDraft(wizKey(msg), "public_key", pub)
+		e.ui.setStep(wizKey(msg), "meta")
 		e.sendSSHStep(ctx, msg,
 			"Step 6/6 — Optional metadata.\n\n"+
 				"Send one line:\n"+
@@ -268,9 +280,9 @@ func (e *Engine) wizardAddSSH(ctx context.Context, msg channel.Message, w *uiWiz
 	case "meta":
 		ghUser, gitName, gitEmail := parseSSHMeta(text)
 		// Re-read draft from live wizard
-		w2 := e.ui.get()
+		w2 := e.ui.get(wizKey(msg))
 		if w2 == nil {
-			e.ui.clear()
+			e.ui.clear(wizKey(msg))
 			return true
 		}
 		in := sshcreds.AddInput{
@@ -294,12 +306,12 @@ func (e *Engine) wizardAddSSH(ctx context.Context, msg channel.Message, w *uiWiz
 // optional public-key / metadata steps.
 func (e *Engine) finishAddSSH(ctx context.Context, msg channel.Message, in sshcreds.AddInput) {
 	if e.ssh == nil {
-		e.ui.clear()
+		e.ui.clear(wizKey(msg))
 		_ = msg.Reply.SendText(ctx, "SSH credentials are not available.")
 		return
 	}
 	ident, err := e.ssh.Add(in)
-	e.ui.clear()
+	e.ui.clear(wizKey(msg))
 	if err != nil {
 		if errors.Is(err, sshcreds.ErrNotDurable) {
 			_ = msg.Reply.SendText(ctx, "⚠️ Identity `"+in.Host+"` was written to disk but **not** the durable store — it will be lost when the container restarts.\n\n"+
@@ -330,13 +342,13 @@ func (e *Engine) finishAddSSH(ctx context.Context, msg channel.Message, in sshcr
 // requiring the user to send "-": it keeps everything gathered so far and
 // jumps straight to saving (public key step) or saves as-is (metadata step).
 func (e *Engine) wizardAddSSHSkip(ctx context.Context, msg channel.Message) bool {
-	switch w := e.ui.get(); {
+	switch w := e.ui.get(wizKey(msg)); {
 	case w == nil:
 		e.uiSSHBoard(ctx, msg)
 		return true
 	case w.Step == "public_key":
-		e.ui.setStep("meta")
-		e.ui.setDraft("public_key", "")
+		e.ui.setStep(wizKey(msg), "meta")
+		e.ui.setDraft(wizKey(msg), "public_key", "")
 		e.sendSSHStep(ctx, msg,
 			"Step 6/6 — Optional metadata.\n\n"+
 				"Send one line:\n"+

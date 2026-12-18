@@ -25,3 +25,20 @@ func SinkFromContext(ctx context.Context) (Sink, bool) {
 	s, ok := ctx.Value(sinkKey{}).(Sink)
 	return s, ok
 }
+
+type chatTargetKey struct{}
+
+// WithChatTarget records which chat the current request came from so UI
+// screens and replies are delivered there (never to a shared global).
+func WithChatTarget(ctx context.Context, chatID int64) context.Context {
+	if chatID == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, chatTargetKey{}, chatID)
+}
+
+// ChatTargetFromContext returns the originating chat, if one was recorded.
+func ChatTargetFromContext(ctx context.Context) (int64, bool) {
+	id, ok := ctx.Value(chatTargetKey{}).(int64)
+	return id, ok && id != 0
+}
