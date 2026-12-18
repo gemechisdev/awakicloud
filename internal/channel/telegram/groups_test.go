@@ -1,6 +1,10 @@
 package telegram
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/go-telegram/bot/models"
+)
 
 func TestMentionsBotNeedsStandaloneHandle(t *testing.T) {
 	names := []string{"awakibot"}
@@ -44,5 +48,24 @@ func TestCommandForBot(t *testing.T) {
 func TestIsSlashCommand(t *testing.T) {
 	if !isSlashCommand(" /new") || isSlashCommand("hello /new") || isSlashCommand("") {
 		t.Error("isSlashCommand misclassified input")
+	}
+}
+
+func TestIsNavigationReply(t *testing.T) {
+	nav := &models.Message{Text: "💬 New Chat", ReplyToMessage: &models.Message{
+		Text: "Navigation", From: &models.User{ID: 42, IsBot: true}}}
+	if !isNavigationReply(nav, 42) {
+		t.Error("reply-keyboard tap in a group not recognised")
+	}
+	if isNavigationReply(nav, 7) {
+		t.Error("reply to another bot's Navigation message treated as a tap")
+	}
+	quote := &models.Message{Text: "why?", ReplyToMessage: &models.Message{
+		Text: "Navigation", From: &models.User{ID: 99}}}
+	if isNavigationReply(quote, 42) {
+		t.Error("a human quoting the word Navigation was treated as a tap")
+	}
+	if isNavigationReply(&models.Message{Text: "hi"}, 42) {
+		t.Error("plain message treated as a tap")
 	}
 }

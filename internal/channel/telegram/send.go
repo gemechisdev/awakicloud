@@ -151,7 +151,7 @@ func (c *Channel) sendOrEditKeyboard(ctx context.Context, chatID int64, editMsgI
 
 	// Reply keyboard only when explicitly provided (e.g. /start) — new message.
 	if len(km.ReplyKeyboard) > 0 && editMsgID == 0 {
-		if _, err := c.client.SendMessageWithReplyKeyboard(ctx, chatID, "Navigation", km.ReplyKeyboard); err != nil {
+		if _, err := c.client.SendMessageWithReplyKeyboard(ctx, chatID, navigationText, km.ReplyKeyboard); err != nil {
 			log.Warn().Err(err).Msg("telegram reply keyboard failed")
 		}
 	}
@@ -248,7 +248,7 @@ func (c *Channel) SendRichScreen(ctx context.Context, km channel.KeyboardMessage
 		target = km.ChatID
 	}
 	if len(km.ReplyKeyboard) > 0 && editMsgID == 0 {
-		if _, err := c.client.SendMessageWithReplyKeyboard(ctx, target, "Navigation", km.ReplyKeyboard); err != nil {
+		if _, err := c.client.SendMessageWithReplyKeyboard(ctx, target, navigationText, km.ReplyKeyboard); err != nil {
 			log.Warn().Err(err).Msg("telegram reply keyboard failed")
 		}
 	}

@@ -171,7 +171,13 @@ func (c *Channel) convertAndDispatch(ctx context.Context, msgs []*models.Message
 
 	// Prepend a "Replying to:" block when the user quoted or replied to
 	// something. Only the first message of a media group carries the quote.
-	if quoted := extractQuote(msgs[0]); quoted != "" {
+	//
+	// Exception: in groups Telegram sends a reply-keyboard tap as a reply to
+	// the bot's "Navigation" message. That is a button press, not a quote —
+	// prefixing it would stop the engine from recognising the label (and the
+	// press would reach the agent as a request).
+	navTap := len(msgs) == 1 && len(attachments) == 0 && isNavigationReply(msgs[0], c.client.BotID())
+	if quoted := extractQuote(msgs[0]); quoted != "" && !navTap {
 		text = formatQuotedBlock(quoted) + "\n\n" + text
 		// Thread the bot's own first response back under the user's message.
 		// The Replier only applies the thread to its first SendText; any
@@ -301,4 +307,15 @@ func isRegisteredCommand(text string) bool {
 	}
 	_, ok := commandMap[name]
 	return ok
+}
+
+// navigationText is the body of the message that carries the persistent
+// reply keyboard.
+const navigationText = "Navigation"
+
+// isNavigationReply reports whether m is a reply to the bot's own
+// "Navigation" keyboard message, i.e. a reply-keyboard button tap in a group.
+func isNavigationReply(m *models.Message, botID int64) bool {
+	r := m.ReplyToMessage
+	return r != nil && r.From != nil && r.From.ID == botID && r.Text == navigationText
 }
