@@ -3,6 +3,7 @@ package telegram
 import (
 	"context"
 	"fmt"
+	"regexp"
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/transport"
 	"strings"
@@ -169,6 +170,14 @@ func (c *Channel) convertAndDispatch(ctx context.Context, msgs []*models.Message
 		return
 	}
 
+	// Unregistered slash commands do nothing: they are not agent requests.
+	// "/cancel", "/skip" and "/clear" still pass so an open wizard can use
+	// them (the engine drops them if no wizard is waiting).
+	if len(msgs) == 1 && len(attachments) == 0 && looksLikeSlashCommand(text) && !isWizardWord(text) {
+		log.Debug().Str("text", text).Msg("telegram: ignoring unregistered command")
+		return
+	}
+
 	// Prepend a "Replying to:" block when the user quoted or replied to
 	// something. Only the first message of a media group carries the quote.
 	//
@@ -318,4 +327,20 @@ const navigationText = "Navigation"
 func isNavigationReply(m *models.Message, botID int64) bool {
 	r := m.ReplyToMessage
 	return r != nil && r.From != nil && r.From.ID == botID && r.Text == navigationText
+}
+
+var slashCommandRE = regexp.MustCompile(`^/[A-Za-z0-9_]{1,32}(@[A-Za-z0-9_]+)?(\s|$)`)
+
+// looksLikeSlashCommand matches "/name", "/name@bot" and "/name args", but not
+// paths like "/home/me/x.go".
+func looksLikeSlashCommand(text string) bool {
+	return slashCommandRE.MatchString(strings.TrimSpace(text))
+}
+
+func isWizardWord(text string) bool {
+	switch strings.TrimSpace(text) {
+	case "/cancel", "/skip", "/clear":
+		return true
+	}
+	return false
 }

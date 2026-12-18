@@ -194,6 +194,13 @@ func (e *Engine) handleMessage(ctx context.Context, msg channel.Message) {
 		e.handleCommand(ctx, msg)
 		return
 	}
+	// A slash command nobody handled (unregistered, or a wizard word with no
+	// wizard open) is ignored — it must never become an agent request or an
+	// answer to the agent's question.
+	if len(msg.Attachments) == 0 && isUnknownSlashCommand(msg.Text) {
+		log.Debug().Str("text", truncRunes(msg.Text, 40)).Msg("ignoring unknown slash command")
+		return
+	}
 
 	e.mu.Lock()
 	run := e.active

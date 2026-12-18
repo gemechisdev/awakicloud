@@ -67,9 +67,9 @@ func (e *Engine) handleUICallback(ctx context.Context, msg channel.Message) bool
 	// path handle it instead of swallowing the message as empty wizard text.
 	// An inline "ui:" tap must never be parsed as free-text wizard input —
 	// otherwise a stale/mistyped button could answer the current step.
-	if w := e.ui.get(wizKey(msg)); w != nil && !strings.HasPrefix(text, "/") &&
+	if w := e.ui.get(wizKey(msg)); w != nil && (!strings.HasPrefix(text, "/") || wizardSlashWord(text)) &&
 		!strings.HasPrefix(text, "ui:") && !strings.HasPrefix(text, "prv:") && !strings.HasPrefix(text, "mdl:") {
-		if strings.HasPrefix(text, "/") && text != "/cancel" {
+		if strings.HasPrefix(text, "/") && text != "/cancel" && !wizardSlashWord(text) {
 			// allow other slash commands to break out
 			e.ui.clear(wizKey(msg))
 			return false

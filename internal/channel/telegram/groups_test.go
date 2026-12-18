@@ -69,3 +69,26 @@ func TestIsNavigationReply(t *testing.T) {
 		t.Error("plain message treated as a tap")
 	}
 }
+
+func TestLooksLikeSlashCommand(t *testing.T) {
+	yes := []string{"/foo", "/foo bar", "/foo@awakibot", " /foo", "/a_b1 x\ny"}
+	no := []string{"hello", "/home/me/x.go fix it", "/", "//x", "see /foo", ""}
+	for _, s := range yes {
+		if !looksLikeSlashCommand(s) {
+			t.Errorf("%q should look like a command", s)
+		}
+	}
+	for _, s := range no {
+		if looksLikeSlashCommand(s) {
+			t.Errorf("%q should not look like a command", s)
+		}
+	}
+	for _, w := range []string{"/cancel", "/skip", "/clear"} {
+		if !isWizardWord(w) {
+			t.Errorf("%s should be a wizard word", w)
+		}
+	}
+	if isWizardWord("/new") {
+		t.Error("/new is not a wizard word")
+	}
+}
