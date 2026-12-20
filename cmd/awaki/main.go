@@ -241,6 +241,20 @@ func buildEngine(ctx context.Context, cfg *config.Config, ch channel.Channel) (*
 	} else {
 		_ = sshStore.RebuildConfig()
 	}
+	// Re-render so older deployments pick up the host-key policy, then trust the
+	// hosts of the ssh configs up front (see internal/sshcreds/hostkeys.go).
+	_ = sshStore.RebuildConfig()
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+		defer cancel()
+		added, failed := sshStore.EnsureHostKeys(ctx)
+		if len(added) > 0 {
+			log.Info().Strs("hosts", added).Msg("ssh: host keys added to known_hosts")
+		}
+		if len(failed) > 0 {
+			log.Warn().Strs("hosts", failed).Msg("ssh: could not pre-fetch host keys (offline or ssh-keyscan missing); they are trusted on first use instead")
+		}
+	}()
 
 	// Background task board (todo-style, in-process, max 1 concurrent on free tier).
 	taskMgr := tasks.NewManager(1)

@@ -14,6 +14,7 @@ import (
 
 	"github.com/rs/zerolog/log"
 
+	"github.com/gemechischala/awaki/internal/sshcreds"
 	"github.com/gemechischala/awaki/internal/tools/types"
 	"github.com/gemechischala/awaki/internal/workspace"
 )
@@ -168,7 +169,32 @@ func bashEnv() []string {
 	return append(safeEnviron(),
 		"PAGER=cat", "GIT_PAGER=cat", "GIT_TERMINAL_PROMPT=0", "DEBIAN_FRONTEND=noninteractive",
 		"NO_COLOR=1", "TERM=dumb", "CI=1",
+		sshEnvEntry(),
 	)
+}
+
+// sshEnvEntry gives git/ssh run from the bash tool the same non-interactive,
+// persistent host-key policy as the git_* tools (an explicit GIT_SSH_COMMAND
+// in the environment wins).
+func sshEnvEntry() string {
+	if v := os.Getenv("GIT_SSH_COMMAND"); v != "" {
+		return "GIT_SSH_COMMAND=" + v
+	}
+	return "GIT_SSH_COMMAND=" + sshcreds.GitSSHCommand(sshcreds.DataDir())
+}
+
+// hostKeyNote refreshes the host keys named by a failed command and tells the
+// agent to simply run it again (commands are not retried automatically: a
+// script may have done other work before it reached ssh).
+func hostKeyNote(ctx context.Context, command, output string) string {
+	if os.Getenv("GIT_SSH_COMMAND") != "" || !sshcreds.IsHostKeyFailure(output) {
+		return ""
+	}
+	healed := sshcreds.HealFromFailure(ctx, sshcreds.DataDir(), output, command)
+	if len(healed) == 0 {
+		return ""
+	}
+	return "\n[ssh host key refreshed for " + strings.Join(healed, ", ") + " — run the command again]"
 }
 
 func executeBash(ctx context.Context, input map[string]any) types.Result {
@@ -193,6 +219,7 @@ func executeBash(ctx context.Context, input map[string]any) types.Result {
 	}
 
 	res := runBash(ctx, input, command)
+	res.Output += hostKeyNote(ctx, command, res.Output)
 	if note != "" {
 		res.Output += "\n[guard warning: " + note + "]"
 	}

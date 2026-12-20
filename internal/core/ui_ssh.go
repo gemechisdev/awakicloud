@@ -66,7 +66,7 @@ func (e *Engine) uiSSHBoard(ctx context.Context, msg channel.Message) {
 
 	rows := [][]channel.Button{
 		{{Text: "➕ Add identity", CallbackData: "ui:sshadd"}},
-		{{Text: "🔄 Refresh", CallbackData: "ui:ssh"}},
+		{{Text: "🔄 Refresh", CallbackData: "ui:ssh"}, {Text: "🔐 Refresh host keys", CallbackData: "ui:sshkeys"}},
 	}
 	for _, id := range list {
 		rows = append(rows, []channel.Button{
@@ -76,6 +76,21 @@ func (e *Engine) uiSSHBoard(ctx context.Context, msg channel.Message) {
 	rows = append(rows, []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}})
 
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: rows})
+}
+
+// uiSSHRefreshKeys re-trusts every host of the ssh configs (host keys that
+// changed, or were never saved, are fetched again).
+func (e *Engine) uiSSHRefreshKeys(ctx context.Context, msg channel.Message) {
+	if e.requireOwner(ctx, msg) || e.ssh == nil {
+		return
+	}
+	ok, failed := e.ssh.RefreshHostKeys(ctx)
+	text := fmt.Sprintf("🔐 Host keys refreshed for %d host(s).", len(ok))
+	if len(failed) > 0 {
+		text += fmt.Sprintf("\nCould not reach: %s (offline, or ssh-keyscan missing). They are trusted on first use instead.", strings.Join(failed, ", "))
+	}
+	_ = msg.Reply.SendText(ctx, text)
+	e.uiSSHBoard(ctx, msg)
 }
 
 func (e *Engine) uiSSHDetail(ctx context.Context, msg channel.Message, idKey string) {

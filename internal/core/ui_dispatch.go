@@ -272,6 +272,8 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 		} else {
 			e.uiSSHBoard(ctx, msg)
 		}
+	case "sshkeys":
+		e.uiSSHRefreshKeys(ctx, msg)
 	case "sshadd":
 		e.uiStartAddSSH(ctx, msg)
 	case "sshskip":

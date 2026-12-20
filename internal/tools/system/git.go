@@ -104,22 +104,10 @@ func gitEnv(dir string) []string {
 		"GCM_INTERACTIVE=never", "LC_ALL=C",
 	)
 	if os.Getenv("GIT_SSH_COMMAND") == "" {
-		// Prefer Awaki-managed SSH config (multi-account identities from /ssh)
-		// when present; otherwise plain BatchMode ssh.
-		sshCmd := "ssh -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
-		if dataDir := os.Getenv("AWAKI_DATA_DIR"); dataDir != "" {
-			cfg := filepath.Join(dataDir, "ssh", "config")
-			if st, err := os.Stat(cfg); err == nil && st.Size() > 0 {
-				sshCmd = "ssh -F " + cfg + " -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
-			}
-		} else if home, err := os.UserHomeDir(); err == nil {
-			// Fallback: default data dir ~/.awaki/ssh/config
-			cfg := filepath.Join(home, ".awaki", "ssh", "config")
-			if st, err := os.Stat(cfg); err == nil && st.Size() > 0 {
-				sshCmd = "ssh -F " + cfg + " -o BatchMode=yes -o StrictHostKeyChecking=accept-new"
-			}
-		}
-		env = append(env, "GIT_SSH_COMMAND="+sshCmd)
+		// One non-interactive, persistent host-key policy for every ssh Awaki
+		// starts (see sshcreds/hostkeys.go); the managed config (multi-account
+		// identities from /ssh) is included when present.
+		env = append(env, "GIT_SSH_COMMAND="+sshcreds.GitSSHCommand(sshcreds.DataDir()))
 	}
 	return env
 }
@@ -155,6 +143,34 @@ type gitRun struct {
 // run executes git and returns (output, error). Output is stdout+stderr,
 // trimmed; error is non-nil on a non-zero exit.
 func (g gitRun) run(ctx context.Context, args ...string) (string, error) {
+	out, err := g.runOnce(ctx, args...)
+	if err == nil || os.Getenv("GIT_SSH_COMMAND") != "" || !sshcreds.IsHostKeyFailure(out) {
+		return out, err
+	}
+	// Host key error: refresh the key of the hosts involved and retry once.
+	healed := sshcreds.HealFromFailure(ctx, sshcreds.DataDir(), out, append(g.remoteHints(ctx), args...)...)
+	if len(healed) == 0 {
+		return out + "\nHint: the host key could not be refreshed automatically (offline, or AWAKI_SSH_HOSTKEY is not 'auto').", err
+	}
+	out2, err2 := g.runOnce(ctx, args...)
+	note := "[ssh host key refreshed for " + strings.Join(healed, ", ") + " and the command was retried]"
+	if out2 == "" {
+		return note, err2
+	}
+	return note + "\n" + out2, err2
+}
+
+// remoteHints returns the remote URLs of the repo (git remote -v) so a host
+// key failure can be traced to the host even when the error omits it.
+func (g gitRun) remoteHints(ctx context.Context) []string {
+	c := exec.CommandContext(ctx, "git", "remote", "-v")
+	c.Dir = g.dir
+	c.Env = gitEnv(g.dir)
+	out, _ := c.Output()
+	return strings.Fields(string(out))
+}
+
+func (g gitRun) runOnce(ctx context.Context, args ...string) (string, error) {
 	timeout := g.timeout
 	if timeout == 0 {
 		timeout = gitDefaultTimeout
