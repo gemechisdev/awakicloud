@@ -381,12 +381,11 @@ func TestPagination(t *testing.T) {
 	if n != PageSize {
 		t.Fatalf("page has %d file buttons, want %d", n, PageSize)
 	}
-	for _, b := range allButtons(p0) {
-		if b.Text == "◀️ Prev" {
-			t.Fatal("first page must not have Prev")
-		}
+	// Pager wraps: ◀ on the first page opens the last page (index 2 of 3).
+	if prev := act(t, findBtn(t, p0, "◀").CallbackData); prev.Arg != 2 {
+		t.Fatalf("Prev on first page arg = %d, want 2 (wrap to last)", prev.Arg)
 	}
-	next := act(t, findBtn(t, p0, "Next").CallbackData)
+	next := act(t, findBtn(t, p0, "▶").CallbackData)
 	if next.Arg != 1 {
 		t.Fatalf("Next arg = %d, want 1", next.Arg)
 	}
@@ -398,10 +397,9 @@ func TestPagination(t *testing.T) {
 	if !strings.Contains(last.Text, "page 3/3") {
 		t.Fatalf("clamped page:\n%s", last.Text)
 	}
-	for _, b := range allButtons(last) {
-		if strings.HasPrefix(b.Text, "Next") {
-			t.Fatal("last page must not have Next")
-		}
+	// ▶ on the last page wraps to the first.
+	if wrap := act(t, findBtn(t, last, "▶").CallbackData); wrap.Arg != 0 {
+		t.Fatalf("Next on last page arg = %d, want 0 (wrap to first)", wrap.Arg)
 	}
 	// Refresh keeps the page.
 	if a := act(t, findBtn(t, p2, "Refresh").CallbackData); a.Arg != 1 {

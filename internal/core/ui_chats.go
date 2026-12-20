@@ -11,6 +11,7 @@ import (
 	"github.com/gemechischala/awaki/internal/core/chat"
 	"github.com/gemechischala/awaki/internal/project"
 	"github.com/gemechischala/awaki/internal/store"
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
 // ---------------------------------------------------------------------------
@@ -67,10 +68,11 @@ func (e *Engine) resolveChatRef(ref string) (store.ChatInfo, error) {
 	return store.ChatInfo{}, fmt.Errorf("ambiguous chat reference %q", ref)
 }
 
-// chatListBlock renders numbered chat lines plus [▶ open][⋯ actions] button rows.
-func chatListBlock(list []store.ChatInfo, offset int, curID string, now time.Time, showBadge bool) (string, [][]channel.Button) {
+// chatListBlock renders numbered chat lines plus one row of number buttons
+// that open the chat (or, in manage mode, its rename / move / details card).
+func chatListBlock(list []store.ChatInfo, offset int, curID string, now time.Time, showBadge, manage bool) (string, [][]channel.Button) {
 	var b strings.Builder
-	var rows [][]channel.Button
+	var data []string
 	for i, c := range list {
 		isCur := c.ID == curID
 		title := chatTitle(c, isCur)
@@ -81,7 +83,7 @@ func chatListBlock(list []store.ChatInfo, offset int, curID string, now time.Tim
 		if i > 0 {
 			b.WriteString("\n")
 		}
-		fmt.Fprintf(&b, "%d. %s**%s**\n   ", offset+i+1, mark, mdSafe(truncRunes(title, 60)))
+		fmt.Fprintf(&b, "%d. %s**%s**\n   ", offset+i+1, mark, keep(truncRunes(title, 60)))
 		meta := []string{}
 		if showBadge {
 			meta = append(meta, mdSafeBadge(c.ProjectSlug))
@@ -92,15 +94,15 @@ func chatListBlock(list []store.ChatInfo, offset int, curID string, now time.Tim
 		meta = append(meta, ago(chatActivity(c), now))
 		b.WriteString(strings.Join(meta, " · "))
 
-		icon := "▶"
-		if isCur {
-			icon = "●"
+		action := "co" // open the chat
+		if manage {
+			action = "cm" // rename / move / details card
 		}
-		label := fmt.Sprintf("%s %d. %s", icon, offset+i+1, truncRunes(title, 26))
-		rows = append(rows, []channel.Button{
-			{Text: label, CallbackData: cb("co", chatRef(c.ID))},
-			{Text: "⋯", CallbackData: cb("cm", chatRef(c.ID))},
-		})
+		data = append(data, cb(action, chatRef(c.ID)))
+	}
+	var rows [][]channel.Button
+	if len(data) > 0 {
+		rows = [][]channel.Button{numberRow(offset+1, data)}
 	}
 	return b.String(), rows
 }
@@ -164,12 +166,10 @@ func (e *Engine) uiNewChatPicker(ctx context.Context, msg channel.Message, page 
 		if p.Meta.Slug == curSlug {
 			label = "★ " + p.Name()
 		}
-		label = truncRunes(label, 30) + " · " + plural(p.Chats, "chat", "chats")
+		label = uikit.Keep(truncRunes(label, 30)) + " · " + plural(p.Chats, "chat", "chats")
 		rows = append(rows, []channel.Button{{Text: label, CallbackData: cb("nc", p.Meta.Slug)}})
 	}
-	if nav := pageNav(page, pages, func(p int) string { return cb("newp", fmt.Sprint(p)) }); nav != nil {
-		rows = append(rows, nav)
-	}
+	rows = append(rows, pageNav(page, pages, func(p int) string { return cb("newp", fmt.Sprint(p)) })...)
 	rows = append(rows,
 		[]channel.Button{{Text: "＋ New project & start", CallbackData: cb("ncp")}},
 		[]channel.Button{{Text: "✖ Cancel", CallbackData: cb("home")}},
@@ -266,52 +266,77 @@ func (e *Engine) scopeLabel(ctx context.Context, s chatScope) string {
 func (e *Engine) uiChats(ctx context.Context, msg channel.Message, scope chatScope, page int) {
 	e.ui.clear(wizKey(msg))
 	all, cur := e.visibleChats()
+	st := e.listGet(msg, "chats")
 	var list []store.ChatInfo
 	for _, c := range all {
-		if scope.matches(c) {
+		if scope.matches(c) && matchQuery(st.Query, chatTitle(c, false), c.ProjectSlug) {
 			list = append(list, c)
 		}
 	}
 	now := nowFn()
 	start, end, pages, page := pageBounds(len(list), pageSizeChatList, page)
+	e.rememberPage(msg, "chats", page)
+	manage := st.Mode == "manage"
 
 	var b strings.Builder
 	fmt.Fprintf(&b, "📜 **Chats** · %s · %d", e.scopeLabel(ctx, scope), len(list))
 	if pages > 1 {
 		fmt.Fprintf(&b, " · page %d/%d", page+1, pages)
 	}
-	b.WriteString("\n\n")
+	b.WriteString("\n")
+	if st.Query != "" {
+		fmt.Fprintf(&b, "🔎 «%s»\n", keep(st.Query))
+	}
+	b.WriteString("\n")
 
-	var rows [][]channel.Button
-	rows = append(rows, e.scopeChips(scope))
+	var t titledRows
+	t.add("Filter", e.scopeChips(scope))
+	chip := func(label string, on bool, data string) channel.Button {
+		if on {
+			label = "● " + label
+		}
+		return channel.Button{Text: label, CallbackData: data}
+	}
+	t.add("", []channel.Button{
+		chip("▶ Open", !manage, cb("cmode", "open", scope.token())),
+		chip("⋯ Manage", manage, cb("cmode", "manage", scope.token())),
+		{Text: "🔎 Search", CallbackData: cb("lq", "chats", scope.token())},
+	})
+	if st.Query != "" {
+		t.add("", []channel.Button{{Text: "✖ Clear search", CallbackData: cb("lqx", "chats", scope.token())}})
+	}
 	if len(list) == 0 {
-		switch scope.Kind {
-		case "proj":
+		switch {
+		case st.Query != "":
+			b.WriteString("No chat matches your search.")
+		case scope.Kind == "proj":
 			b.WriteString("No chats in this project yet.")
-		case "gen":
+		case scope.Kind == "gen":
 			b.WriteString("No general chats yet.")
 		default:
 			b.WriteString("No conversations yet.")
 		}
 	} else {
-		lines, chatRows := chatListBlock(list[start:end], start, cur, now, scope.Kind != "proj")
+		lines, chatRows := chatListBlock(list[start:end], start, cur, now, scope.Kind != "proj", manage)
 		b.WriteString(lines)
-		rows = append(rows, chatRows...)
-		b.WriteString("\n\n▶ opens a chat · ⋯ rename / move / details")
+		if manage {
+			b.WriteString("\n\nTap a number to rename, move or see details.")
+		} else {
+			b.WriteString("\n\nTap a number to open a chat. Switch to Manage for rename / move / details.")
+		}
+		t.add("Pick a chat", chatRows...)
 	}
-	if nav := pageNav(page, pages, func(p int) string { return cb("chats", scope.token(), fmt.Sprint(p)) }); nav != nil {
-		rows = append(rows, nav)
-	}
+	t.add("Pages", pagerRows(page, pages, uikit.Route("chats:"+scope.token()+":{}"))...)
 	if scope.Kind == "proj" {
-		rows = append(rows, []channel.Button{
-			{Text: "💬 New chat here", CallbackData: cb("nc", scope.Slug)},
-			{Text: "📂 Project", CallbackData: cb("pd", scope.Slug)},
-		})
+		t.add("Go to",
+			[]channel.Button{{Text: "💬 New chat here", CallbackData: cb("nc", scope.Slug)}, {Text: "📂 Project", CallbackData: cb("pd", scope.Slug)}},
+			[]channel.Button{{Text: "🏠 Home", CallbackData: cb("home")}})
 	} else {
-		rows = append(rows, []channel.Button{{Text: "💬 New chat", CallbackData: cb("new")}, {Text: "📁 Projects", CallbackData: cb("projects", "0")}})
+		t.add("Go to",
+			[]channel.Button{{Text: "💬 New chat", CallbackData: cb("new")}, {Text: "📁 Projects", CallbackData: cb("projects", "0")}},
+			[]channel.Button{{Text: "🏠 Home", CallbackData: cb("home")}})
 	}
-	rows = append(rows, []channel.Button{{Text: "🏠 Home", CallbackData: cb("home")}})
-	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: rows})
+	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: t.rows, RowTitles: t.titles})
 }
 
 func (e *Engine) scopeChips(s chatScope) []channel.Button {
@@ -323,7 +348,7 @@ func (e *Engine) scopeChips(s chatScope) []channel.Button {
 	}
 	third := channel.Button{Text: "📁 By project ▾", CallbackData: cb("cfp", "0")}
 	if s.Kind == "proj" {
-		third = channel.Button{Text: "• 📁 " + truncRunes(s.Slug, 16), CallbackData: cb("cfp", "0")}
+		third = channel.Button{Text: "• 📁 " + uikit.Keep(truncRunes(s.Slug, 16)), CallbackData: cb("cfp", "0")}
 	}
 	return []channel.Button{
 		chip("All", s.Kind == "all", cb("chats", "all", "0")),
@@ -349,13 +374,11 @@ func (e *Engine) uiChatFilterProjects(ctx context.Context, msg channel.Message, 
 	var rows [][]channel.Button
 	for _, p := range cat[start:end] {
 		rows = append(rows, []channel.Button{{
-			Text:         truncRunes("📁 "+p.Name(), 30) + " · " + plural(p.Chats, "chat", "chats"),
+			Text:         uikit.Keep(truncRunes("📁 "+p.Name(), 30)) + " · " + plural(p.Chats, "chat", "chats"),
 			CallbackData: cb("chats", scopeProject(p.Meta.Slug).token(), "0"),
 		}})
 	}
-	if nav := pageNav(page, pages, func(p int) string { return cb("cfp", fmt.Sprint(p)) }); nav != nil {
-		rows = append(rows, nav)
-	}
+	rows = append(rows, pageNav(page, pages, func(p int) string { return cb("cfp", fmt.Sprint(p)) })...)
 	rows = append(rows, []channel.Button{{Text: "⬅ Chats", CallbackData: cb("chats")}})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: "📁 **Filter chats by project**", Rows: rows})
 }
@@ -409,7 +432,7 @@ func (e *Engine) uiChatSearch(ctx context.Context, msg channel.Message, q string
 			hits = hits[:maxHits]
 		}
 		fmt.Fprintf(&b, "🔎 **Chats matching** “%s”\n\n", mdSafe(q))
-		lines, chatRows := chatListBlock(hits, 0, cur, nowFn(), true)
+		lines, chatRows := chatListBlock(hits, 0, cur, nowFn(), true, false)
 		b.WriteString(lines)
 		rows = append(rows, chatRows...)
 		if more > 0 {
@@ -597,7 +620,7 @@ func (e *Engine) uiChatCard(ctx context.Context, msg channel.Message, fullID, ba
 	rows = append(rows, mv)
 	if slug != "" {
 		rows = append(rows, []channel.Button{
-			{Text: "💬 New chat in " + truncRunes(slug, 18), CallbackData: cb("nc", slug)},
+			{Text: "💬 New chat in " + uikit.Keep(truncRunes(slug, 18)), CallbackData: cb("nc", slug)},
 			{Text: "📂 Project", CallbackData: cb("pd", slug)},
 		})
 	} else {
@@ -655,9 +678,7 @@ func (e *Engine) uiMovePicker(ctx context.Context, msg channel.Message, ref stri
 			CallbackData: cb("cmt", ref, p.Meta.Slug),
 		}})
 	}
-	if nav := pageNav(page, pages, func(p int) string { return cb("cmv", ref, fmt.Sprint(p)) }); nav != nil {
-		rows = append(rows, nav)
-	}
+	rows = append(rows, pageNav(page, pages, func(p int) string { return cb("cmv", ref, fmt.Sprint(p)) })...)
 	rows = append(rows,
 		[]channel.Button{{Text: "＋ New project & move here", CallbackData: cb("pnm", ref)}},
 		[]channel.Button{{Text: "⬅ Back", CallbackData: cb("cm", ref)}},

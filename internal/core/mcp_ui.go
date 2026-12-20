@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gemechischala/awaki/internal/channel"
+	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/mcp"
 )
 
@@ -32,7 +33,7 @@ func (e *Engine) cmdMCPList(ctx context.Context, msg channel.Message) {
 	}
 	for _, s := range list {
 		rows = append(rows, []channel.Button{
-			{Text: "▶ " + truncateUI(s.Name, 28), CallbackData: "ui:mcp:" + s.Name},
+			{Text: "▶ " + uikit.Keep(truncateUI(s.Name, 28)), CallbackData: "ui:mcp:" + s.Name},
 		})
 	}
 	rows = append(rows, []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}})

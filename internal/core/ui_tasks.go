@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/gemechischala/awaki/internal/channel"
+	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/channel/telegram/rich"
 	"github.com/gemechischala/awaki/internal/tasks"
 )
@@ -35,17 +36,17 @@ func (e *Engine) uiTasksBoard(ctx context.Context, msg channel.Message) {
 		switch t.Status {
 		case tasks.StatusPending:
 			rows = append(rows, []channel.Button{
-				{Text: "▶️ " + truncateUI(t.Title, 28), CallbackData: "ui:taskstart:" + t.ID},
+				{Text: "▶️ " + uikit.Keep(truncateUI(t.Title, 28)), CallbackData: "ui:taskstart:" + t.ID},
 				{Text: "⏹", CallbackData: "ui:taskstop:" + t.ID},
 			})
 		case tasks.StatusRunning:
 			rows = append(rows, []channel.Button{
-				{Text: "🔄 " + truncateUI(t.Title, 28), CallbackData: "ui:taskget:" + t.ID},
+				{Text: "🔄 " + uikit.Keep(truncateUI(t.Title, 28)), CallbackData: "ui:taskget:" + t.ID},
 				{Text: "⏹ Stop", CallbackData: "ui:taskstop:" + t.ID},
 			})
 		case tasks.StatusCompleted, tasks.StatusFailed, tasks.StatusCancelled:
 			rows = append(rows, []channel.Button{
-				{Text: t.Status.Emoji() + " " + truncateUI(t.Title, 32), CallbackData: "ui:taskget:" + t.ID},
+				{Text: t.Status.Emoji() + " " + uikit.Keep(truncateUI(t.Title, 32)), CallbackData: "ui:taskget:" + t.ID},
 			})
 		}
 	}

@@ -8,6 +8,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
 // Button is one inline button. CopyText, when set, is used by surfaces that
@@ -418,15 +420,21 @@ func (m *Manager) Dir(id, page int, opts Options) Screen {
 		titles[0] = "Open"
 	}
 	if pages > 1 {
-		var pager []Button
-		if page > 0 {
-			pager = append(pager, Button{Text: "◀️ Prev", CallbackData: cbDir(self, page-1)})
+		// Wrap-around pager: ◀ on the first page opens the last, ▶ on the
+		// last opens the first; ⏮ ⏭ jump uikit.JumpSize pages.
+		for _, cells := range [][]uikit.Cell{uikit.Window(page, pages), uikit.Nav(page, pages)} {
+			var pager []Button
+			for _, c := range cells {
+				b := Button{Text: c.Label, CallbackData: "ui:noop"}
+				if c.Kind == uikit.CellGo {
+					b.CallbackData = cbDir(self, c.Page)
+				}
+				pager = append(pager, b)
+			}
+			if len(pager) > 0 {
+				rows = append(rows, pager)
+			}
 		}
-		pager = append(pager, Button{Text: fmt.Sprintf("%d/%d", page+1, pages), CallbackData: "ui:noop"})
-		if page < pages-1 {
-			pager = append(pager, Button{Text: "Next ▶️", CallbackData: cbDir(self, page+1)})
-		}
-		rows = append(rows, pager)
 	}
 	titles[len(rows)] = "Browse"
 	var nav []Button

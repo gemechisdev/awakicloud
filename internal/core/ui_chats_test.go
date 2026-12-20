@@ -277,9 +277,16 @@ func TestChatsHubShowsBadgesFiltersAndPages(t *testing.T) {
 			t.Errorf("hub text missing %q:\n%s", want, km.Text)
 		}
 	}
-	if !hasCallback(km, "ui:co:") || !hasCallback(km, "ui:cm:") || !hasCallback(km, "ui:new") {
+	if !hasCallback(km, "ui:co:") || !hasCallback(km, "ui:cmode:manage") || !hasCallback(km, "ui:new") {
 		t.Errorf("hub buttons: %+v", buttons(km))
 	}
+
+	// Manage mode swaps the number buttons from "open" to the details card.
+	h.tap("ui:cmode:manage:all")
+	if !hasCallback(h.ch.last(), "ui:cm:") || hasCallback(h.ch.last(), "ui:co:") {
+		t.Errorf("manage mode buttons: %+v", buttons(h.ch.last()))
+	}
+	h.tap("ui:cmode:open:all")
 
 	// scope filters
 	h.tap("ui:chats:p=" + api + ":0")

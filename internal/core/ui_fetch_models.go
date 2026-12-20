@@ -9,6 +9,7 @@ import (
 
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/providers"
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
 const (
@@ -126,7 +127,7 @@ func (e *Engine) uiFetchRender(ctx context.Context, msg channel.Message, w *uiWi
 	}
 	text := fmt.Sprintf("📥 Fetch models · %d selected of %d\nTap to select/deselect, then Save. Send text to search.", selected, len(f.List))
 	if f.Query != "" {
-		text += fmt.Sprintf("\n🔎 «%s»: %d match(es)", f.Query, total)
+		text += fmt.Sprintf("\n🔎 «%s»: %d match(es)", uikit.Keep(f.Query), total)
 	}
 
 	cols, width := 1, 48
@@ -143,19 +144,25 @@ func (e *Engine) uiFetchRender(ctx context.Context, msg channel.Message, w *uiWi
 		if f.Selected[m.ID] {
 			mark = "✅ "
 		}
-		b := channel.Button{Text: mark + middleTrunc(m.ID, width), CallbackData: cb("t", i)}
+		b := channel.Button{Text: mark + uikit.Keep(middleTrunc(m.ID, width)), CallbackData: cb("t", i)}
 		if n%cols == 0 {
 			rows = append(rows, []channel.Button{b})
 		} else {
 			rows[len(rows)-1] = append(rows[len(rows)-1], b)
 		}
 	}
-	if pages > 1 {
-		rows = append(rows, []channel.Button{
-			{Text: "◀", CallbackData: cb("p", (f.Page+pages-1)%pages)},
-			{Text: fmt.Sprintf("%d/%d", f.Page+1, pages), CallbackData: "ui:noop"},
-			{Text: "▶", CallbackData: cb("p", (f.Page+1)%pages)},
-		})
+	for _, cells := range [][]uikit.Cell{uikit.Window(f.Page, pages), uikit.Nav(f.Page, pages)} {
+		var row []channel.Button
+		for _, c := range cells {
+			b := channel.Button{Text: c.Label, CallbackData: "ui:noop"}
+			if c.Kind == uikit.CellGo {
+				b.CallbackData = cb("p", c.Page)
+			}
+			row = append(row, b)
+		}
+		if len(row) > 0 {
+			rows = append(rows, row)
+		}
 	}
 	if len(items) > 0 {
 		rows = append(rows, []channel.Button{

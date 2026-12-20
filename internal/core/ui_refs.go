@@ -7,6 +7,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gemechischala/awaki/internal/store"
+	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/rs/zerolog/log"
 )
 
@@ -155,25 +156,7 @@ func plural(n int, one, many string) string {
 
 // pageBounds clamps page into [0,pages-1] and returns slice bounds.
 func pageBounds(total, size, page int) (start, end, pages, clamped int) {
-	if size <= 0 {
-		size = 1
-	}
-	pages = (total + size - 1) / size
-	if pages == 0 {
-		pages = 1
-	}
-	if page < 0 {
-		page = 0
-	}
-	if page >= pages {
-		page = pages - 1
-	}
-	start = page * size
-	end = start + size
-	if end > total {
-		end = total
-	}
-	return start, end, pages, page
+	return uikit.Bounds(total, size, page)
 }
 
 // ---------------------------------------------------------------------------

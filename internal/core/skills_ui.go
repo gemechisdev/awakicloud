@@ -9,6 +9,7 @@ import (
 
 	"github.com/gemechischala/awaki/internal/channel"
 	skillpkg "github.com/gemechischala/awaki/internal/skills"
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
 func (e *Engine) skillMgr() *skillpkg.Manager {
@@ -134,63 +135,66 @@ func (e *Engine) cmdSkillsList(ctx context.Context, msg channel.Message, page in
 		_ = msg.Reply.SendText(ctx, "Skills not available.")
 		return
 	}
-	list, err := mgr.List()
+	all, err := mgr.List()
 	if err != nil {
 		_ = msg.Reply.SendText(ctx, "Error: "+err.Error())
 		return
 	}
-	total := len(list)
-	if page < 0 {
-		page = 0
-	}
-	start := page * pageSizeSkills
-	if total > 0 && start >= total {
-		page = 0
-		start = 0
-	}
-	end := start + pageSizeSkills
-	if end > total {
-		end = total
-	}
-
-	var b strings.Builder
-	b.WriteString("🧩 Agent Skills")
-	if total > pageSizeSkills {
-		b.WriteString(fmt.Sprintf(" (page %d/%d)", page+1, (total+pageSizeSkills-1)/pageSizeSkills))
-	}
-	b.WriteString("\n\n")
-	b.WriteString("On disk: /data/skills/{name}/SKILL.md\n")
-	b.WriteString("Durable packages synced to SQLite / cloud DB.\n\n")
-	if total == 0 {
-		b.WriteString("None installed. Tap Add, upload a skill .zip / .md, or run /skills add <url>.")
-	} else {
-		for _, s := range list[start:end] {
-			desc := truncateUI(s.Description, 80)
-			fmt.Fprintf(&b, "• %s — %s\n  %s\n", s.Name, s.LevelLabel(), desc)
+	e.ui.clear(wizKey(msg))
+	st := e.listGet(msg, "skills")
+	list := all[:0:0]
+	for _, s := range all {
+		if matchQuery(st.Query, s.Name, s.Description) {
+			list = append(list, s)
 		}
 	}
-	rows := [][]channel.Button{
-		{{Text: "➕ Add skill", CallbackData: "ui:skilladd"}},
-		{{Text: "🏪 Marketplace", CallbackData: "ui:skillmarket"}},
+	start, end, pages, page := uikit.Bounds(len(list), pageSize, page)
+	e.rememberPage(msg, "skills", page)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "⚙ Settings › 🧩 **Agent Skills**\n\n%s", plural(len(list), "skill", "skills"))
+	if pages > 1 {
+		fmt.Fprintf(&b, " · page %d/%d", page+1, pages)
 	}
-	for _, s := range list[start:end] {
-		rows = append(rows, []channel.Button{{
-			Text:         "📦 " + truncateUI(s.Name, 28),
-			CallbackData: "ui:skill:" + s.Name,
-		}})
+	if st.Query != "" {
+		fmt.Fprintf(&b, "\n🔎 «%s»", keep(st.Query))
 	}
-	var nav []channel.Button
-	if page > 0 {
-		nav = append(nav, channel.Button{Text: "◀ Previous", CallbackData: fmt.Sprintf("ui:skills:%d", page-1)})
+	b.WriteString("\n")
+	var ids []string
+	switch {
+	case len(all) == 0:
+		b.WriteString("\nNone installed. Tap Add, upload a skill .zip / .md, or run /skills add <url>.")
+	case len(list) == 0:
+		b.WriteString("\nNo skill matches your search.")
 	}
-	if end < total {
-		nav = append(nav, channel.Button{Text: "Next ▶", CallbackData: fmt.Sprintf("ui:skills:%d", page+1)})
+	for i, s := range list[start:end] {
+		desc := truncRunes(oneLine(s.Description), 70)
+		fmt.Fprintf(&b, "\n%d. **%s** · %s", start+i+1, keep(truncRunes(s.Name, 40)), s.LevelLabel())
+		if desc != "" {
+			fmt.Fprintf(&b, "\n   %s", keep(desc))
+		}
+		ids = append(ids, "ui:skill:"+s.Name)
 	}
-	if len(nav) > 0 {
-		rows = append(rows, nav)
+	if len(ids) > 0 {
+		b.WriteString("\n\nTap a number to open a skill.")
 	}
-	rows = append(rows, []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}})
-	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: rows})
+	b.WriteString("\n\nSkills live in /data/skills/{name}/SKILL.md and sync to the cloud DB.")
+
+	var t titledRows
+	t.add("Actions", []channel.Button{
+		{Text: "➕ Add skill", CallbackData: "ui:skilladd"},
+		{Text: "🏪 Marketplace", CallbackData: "ui:skillmarket"},
+		{Text: "🔎 Search", CallbackData: cb("lq", "skills")},
+	})
+	if st.Query != "" {
+		t.add("", []channel.Button{{Text: "✖ Clear search", CallbackData: cb("lqx", "skills")}})
+	}
+	if len(ids) > 0 {
+		t.add("Pick a skill", numberRow(start+1, ids))
+	}
+	t.add("Pages", pagerRows(page, pages, "skills:{}")...)
+	t.add("Go to", []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}, {Text: "🏠 Home", CallbackData: "ui:home"}})
+	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: t.rows, RowTitles: t.titles})
 }
 
 func (e *Engine) cmdSkillDetail(ctx context.Context, msg channel.Message, name string) {

@@ -10,6 +10,7 @@ import (
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/channel/telegram/rich"
 	"github.com/gemechischala/awaki/internal/providers"
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
 // Reply-keyboard labels (persistent bottom bar).
@@ -169,7 +170,34 @@ func (e *Engine) currentLine() string {
 	return "📍 **Now:** " + where + " › " + mdSafe(truncRunes(chatTitle(info, true), 40)) + "\n\n"
 }
 
+// monoKeyboard converts the chrome of a screen (text, button labels, section
+// titles) to monospace glyphs. Spans marked with keep() stay plain; the
+// persistent reply keyboard is left alone because its labels are matched
+// literally when the user taps them.
+func monoKeyboard(km channel.KeyboardMessage) channel.KeyboardMessage {
+	km.Text = uikit.Apply(km.Text)
+	rows := make([][]channel.Button, len(km.Rows))
+	for i, r := range km.Rows {
+		nr := make([]channel.Button, len(r))
+		for j, b := range r {
+			b.Text = uikit.Apply(b.Text)
+			nr[j] = b
+		}
+		rows[i] = nr
+	}
+	km.Rows = rows
+	if km.RowTitles != nil {
+		titles := make(map[int]string, len(km.RowTitles))
+		for k, v := range km.RowTitles {
+			titles[k] = uikit.Apply(v)
+		}
+		km.RowTitles = titles
+	}
+	return km
+}
+
 func (e *Engine) deliverKeyboard(ctx context.Context, msg channel.Message, km channel.KeyboardMessage) {
+	km = monoKeyboard(km)
 	if km.ChatID == 0 {
 		km.ChatID = msg.ChatID // answer in the chat the request came from
 	}
@@ -205,11 +233,8 @@ func (e *Engine) deliverKeyboard(ctx context.Context, msg channel.Message, km ch
 }
 
 func truncateUI(s string, n int) string {
-	s = strings.TrimSpace(s)
-	if len(s) <= n {
-		return s
-	}
-	return s[:n] + "…"
+	// Rune-safe: slicing bytes cut Amharic/emoji names in half.
+	return truncRunes(s, n)
 }
 
 func parsePage(s string) int {

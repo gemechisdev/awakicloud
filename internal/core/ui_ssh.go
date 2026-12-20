@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/gemechischala/awaki/internal/channel"
+	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/channel/telegram/rich"
 	"github.com/gemechischala/awaki/internal/sshcreds"
 )
@@ -69,7 +70,7 @@ func (e *Engine) uiSSHBoard(ctx context.Context, msg channel.Message) {
 	}
 	for _, id := range list {
 		rows = append(rows, []channel.Button{
-			{Text: "🔑 " + truncateUI(id.Host, 28), CallbackData: "ui:ssh:" + id.ID},
+			{Text: "🔑 " + uikit.Keep(truncateUI(id.Host, 28)), CallbackData: "ui:ssh:" + id.ID},
 		})
 	}
 	rows = append(rows, []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}})

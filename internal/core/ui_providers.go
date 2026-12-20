@@ -8,64 +8,153 @@ import (
 
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/providers"
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
+func ctxLabel(n int) string {
+	switch {
+	case n >= 1_000_000 && n%1_000_000 == 0:
+		return fmt.Sprintf("%dM", n/1_000_000)
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.1fM", float64(n)/1_000_000)
+	case n >= 1000:
+		return fmt.Sprintf("%dK", n/1000)
+	case n > 0:
+		return strconv.Itoa(n)
+	}
+	return ""
+}
+
+// capBadges is the compact capability string of a model: 🛠 tools, 👁 vision,
+// 🖼 image generation.
+func capBadges(m providers.Model) string {
+	var out []string
+	if m.Capabilities.Tools {
+		out = append(out, "🛠")
+	}
+	if m.Capabilities.Images {
+		out = append(out, "👁")
+	}
+	if m.Capabilities.ImageGeneration {
+		out = append(out, "🖼")
+	}
+	return strings.Join(out, " ")
+}
+
+// modelMeta is the grey second line of a model entry.
+func modelMeta(m providers.Model, provider string) string {
+	var meta []string
+	if provider != "" {
+		meta = append(meta, keep(truncRunes(provider, 24)))
+	}
+	if c := ctxLabel(m.ContextWindow); c != "" {
+		meta = append(meta, c+" ctx")
+	}
+	if b := capBadges(m); b != "" {
+		meta = append(meta, b)
+	}
+	if len(meta) == 0 {
+		return "no details"
+	}
+	return strings.Join(meta, " · ")
+}
+
+// titledRows records section titles for a rich screen while rows are built.
+type titledRows struct {
+	rows   [][]channel.Button
+	titles map[int]string
+}
+
+func (t *titledRows) add(title string, row ...[]channel.Button) {
+	if t.titles == nil {
+		t.titles = map[int]string{}
+	}
+	if title != "" {
+		t.titles[len(t.rows)] = title
+	}
+	for _, r := range row {
+		if len(r) > 0 {
+			t.rows = append(t.rows, r)
+		}
+	}
+}
+
 func (e *Engine) uiProvidersList(ctx context.Context, msg channel.Message, page int) {
-	list := e.providers.ListProviders()
-	total := len(list)
-	if total == 0 {
+	e.ui.clear(wizKey(msg))
+	all := e.providers.ListProviders()
+	if len(all) == 0 {
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
-			Text: "🔌 AI Providers\n\nNo providers yet. Add one to connect an LLM.",
+			Text: "⚙ Settings › 🔌 **AI Providers**\n\nNo providers yet. Add one to connect an LLM.",
 			Rows: [][]channel.Button{
 				{{Text: "➕ Add Provider", CallbackData: "ui:prvadd"}},
-				{{Text: "⬅ Settings", CallbackData: "ui:settings"}},
+				{{Text: "⬅ Settings", CallbackData: "ui:settings"}, {Text: "🏠 Home", CallbackData: "ui:home"}},
 			},
 		})
 		return
 	}
-	if page < 0 {
-		page = 0
+	st := e.listGet(msg, "providers")
+	var list []providers.Provider
+	for _, p := range all {
+		if matchQuery(st.Query, p.Name, p.BaseURL, p.Protocol.DisplayName()) {
+			list = append(list, p)
+		}
 	}
-	start := page * pageSizeProviders
-	if start >= total {
-		page = 0
-		start = 0
-	}
-	end := start + pageSizeProviders
-	if end > total {
-		end = total
-	}
+	start, end, pages, page := uikit.Bounds(len(list), pageSize, page)
+	e.rememberPage(msg, "providers", page)
 	activePID := ""
 	if _, p, err := e.providers.ActivePair(); err == nil {
 		activePID = p.ID
 	}
-	pages := (total + pageSizeProviders - 1) / pageSizeProviders
-	text := fmt.Sprintf("🔌 AI Providers  ·  page %d/%d\n\nTap a provider to manage it.", page+1, pages)
-	var rows [][]channel.Button
-	for _, p := range list[start:end] {
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "⚙ Settings › 🔌 **AI Providers**\n\n%s", plural(len(list), "provider", "providers"))
+	if pages > 1 {
+		fmt.Fprintf(&b, " · page %d/%d", page+1, pages)
+	}
+	b.WriteString(" · ✅ = active")
+	if st.Query != "" {
+		fmt.Fprintf(&b, "\n🔎 «%s»", keep(st.Query))
+	}
+	b.WriteString("\n")
+	var ids []string
+	if len(list) == 0 {
+		b.WriteString("\nNo provider matches your search.")
+	}
+	for i, p := range list[start:end] {
 		mark := ""
 		if p.ID == activePID {
 			mark = " ✅"
 		}
-		rows = append(rows, []channel.Button{
-			{Text: "🔹 " + truncateUI(p.Name, 28) + mark, CallbackData: "ui:prv:" + p.ID},
-		})
+		key := "🔑 key set"
+		if strings.TrimSpace(p.APIKey) == "" {
+			key = "⚠ no key"
+		}
+		meta := []string{p.Protocol.DisplayName(), plural(len(e.providers.ListModelsByProvider(p.ID)), "model", "models"), key}
+		if p.RateLimit != "" {
+			meta = append(meta, keep(p.RateLimit))
+		}
+		fmt.Fprintf(&b, "\n%d. **%s**%s\n   %s", start+i+1, keep(truncRunes(p.Name, 40)), mark, strings.Join(meta, " · "))
+		ids = append(ids, "ui:prv:"+p.ID)
 	}
-	var nav []channel.Button
-	if page > 0 {
-		nav = append(nav, channel.Button{Text: "◀ Previous", CallbackData: fmt.Sprintf("ui:providers:%d", page-1)})
+	if len(ids) > 0 {
+		b.WriteString("\n\nTap a number to manage a provider.")
 	}
-	if end < total {
-		nav = append(nav, channel.Button{Text: "Next ▶", CallbackData: fmt.Sprintf("ui:providers:%d", page+1)})
+
+	var t titledRows
+	t.add("Actions", []channel.Button{
+		{Text: "➕ Add provider", CallbackData: "ui:prvadd"},
+		{Text: "🔎 Search", CallbackData: cb("lq", "providers")},
+		{Text: "🧠 All models", CallbackData: "ui:models:0"},
+	})
+	if st.Query != "" {
+		t.add("", []channel.Button{{Text: "✖ Clear search", CallbackData: cb("lqx", "providers")}})
 	}
-	if len(nav) > 0 {
-		rows = append(rows, nav)
+	if len(ids) > 0 {
+		t.add("Pick a provider", numberRow(start+1, ids))
 	}
-	rows = append(rows,
-		[]channel.Button{{Text: "➕ Add Provider", CallbackData: "ui:prvadd"}},
-		[]channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}},
-	)
-	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: text, Rows: rows})
+	t.add("Pages", pagerRows(page, pages, "providers:{}")...)
+	t.add("Go to", []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}, {Text: "🏠 Home", CallbackData: "ui:home"}})
+	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: t.rows, RowTitles: t.titles})
 }
 
 func (e *Engine) uiProviderDetail(ctx context.Context, msg channel.Message, id string, modelPage int) {
@@ -77,15 +166,15 @@ func (e *Engine) uiProviderDetail(ctx context.Context, msg channel.Message, id s
 	}
 	models := e.providers.ListModelsByProvider(id)
 	var b strings.Builder
-	b.WriteString(fmt.Sprintf("🔹 Provider: %s\n\n", p.Name))
+	b.WriteString(fmt.Sprintf("🔹 Provider: %s\n\n", keep(p.Name)))
 	b.WriteString(fmt.Sprintf("Protocol: %s\n", p.Protocol.DisplayName()))
-	b.WriteString(fmt.Sprintf("Base URL: %s\n", p.BaseURL))
-	b.WriteString(fmt.Sprintf("API key: %s\n", providers.MaskKey(p.APIKey)))
+	b.WriteString(fmt.Sprintf("Base URL: %s\n", keep(p.BaseURL)))
+	b.WriteString(fmt.Sprintf("API key: %s\n", keep(providers.MaskKey(p.APIKey))))
 	limit := p.RateLimit
 	if limit == "" {
 		limit = "unlimited"
 	}
-	b.WriteString("Rate limit: " + limit + "\n\n")
+	b.WriteString("Rate limit: " + keep(limit) + "\n\n")
 	b.WriteString(fmt.Sprintf("Models (%d):", len(models)))
 
 	rows := [][]channel.Button{{
@@ -97,44 +186,30 @@ func (e *Engine) uiProviderDetail(ctx context.Context, msg channel.Message, id s
 	if total == 0 {
 		b.WriteString("\n(none yet)")
 	} else {
-		if modelPage < 0 {
-			modelPage = 0
+		if modelPage < 0 { // Back from a model: return to the page it was opened from
+			modelPage = e.listGet(msg, "prvm:"+id).Page
 		}
-		start := modelPage * pageSizeModels
-		if start >= total {
-			modelPage = 0
-			start = 0
-		}
-		end := start + pageSizeModels
-		if end > total {
-			end = total
+		start, end, pages, mp := uikit.Bounds(total, pageSize, modelPage)
+		e.rememberPage(msg, "prvm:"+id, mp)
+		if pages > 1 {
+			fmt.Fprintf(&b, " page %d/%d", mp+1, pages)
 		}
 		active := e.providers.ActiveModelID()
-		b.WriteString(fmt.Sprintf("\nPage %d", modelPage+1))
-		for _, m := range models[start:end] {
+		var ids []string
+		for i, m := range models[start:end] {
 			mark := ""
 			if m.ID == active {
 				mark = " ✅"
 			}
-			rows = append(rows, []channel.Button{
-				{Text: "🤖 " + truncateUI(m.DisplayName, 28) + mark, CallbackData: "ui:mdl:" + m.ID},
-			})
+			fmt.Fprintf(&b, "\n%d. **%s**%s\n   %s", start+i+1, keep(truncRunes(m.DisplayName, 40)), mark, modelMeta(m, ""))
+			ids = append(ids, "ui:mdl:"+m.ID)
 		}
-		var nav []channel.Button
-		if modelPage > 0 {
-			nav = append(nav, channel.Button{Text: "◀", CallbackData: fmt.Sprintf("ui:prvpage:%s:%d", id, modelPage-1)})
-		}
-		if end < total {
-			nav = append(nav, channel.Button{Text: "▶", CallbackData: fmt.Sprintf("ui:prvpage:%s:%d", id, modelPage+1)})
-		}
-		if len(nav) > 0 {
-			rows = append(rows, nav)
-		}
+		rows = append(rows, numberRow(start+1, ids))
+		rows = append(rows, pagerRows(mp, pages, uikit.Route("prvpage:"+id+":{}"))...)
 	}
 	rows = append(rows,
-		[]channel.Button{{Text: "➕ Add Model", CallbackData: "ui:mdladd:" + id}},
-		[]channel.Button{{Text: "📥 Fetch Models", CallbackData: "ui:mdlfetch:" + id}},
-		[]channel.Button{{Text: "⬅ Providers", CallbackData: "ui:providers:0"}},
+		[]channel.Button{{Text: "➕ Add Model", CallbackData: "ui:mdladd:" + id}, {Text: "📥 Fetch Models", CallbackData: "ui:mdlfetch:" + id}},
+		[]channel.Button{{Text: "⬅ Providers", CallbackData: "ui:providers"}, {Text: "🏠 Home", CallbackData: "ui:home"}},
 	)
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: rows})
 }
@@ -147,7 +222,7 @@ func (e *Engine) uiConfirmDeleteProvider(ctx context.Context, msg channel.Messag
 	}
 	n := len(e.providers.ListModelsByProvider(id))
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
-		Text: fmt.Sprintf("⚠️ Delete provider «%s»?\n\nRemoves the provider and its %d model(s). Cannot be undone.", p.Name, n),
+		Text: fmt.Sprintf("⚠️ Delete provider «%s»?\n\nRemoves the provider and its %d model(s). Cannot be undone.", keep(p.Name), n),
 		Rows: [][]channel.Button{{
 			{Text: "🔴 Yes, Delete", CallbackData: "ui:prvdel:" + id},
 			{Text: "🔵 No, Cancel", CallbackData: "ui:prv:" + id},
@@ -159,7 +234,7 @@ func (e *Engine) uiStartAddProvider(ctx context.Context, msg channel.Message) {
 	e.ui.set(wizKey(msg), &uiWizard{Kind: "add_provider", Step: "name", Draft: map[string]string{}})
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "➕ Add Provider — step 1/4\n\nSend the provider display name.\nExample: OpenRouter",
-		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:providers:0"}}},
+		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:providers"}}},
 	})
 }
 
@@ -170,7 +245,7 @@ func (e *Engine) uiStartEditProvider(ctx context.Context, msg channel.Message, i
 		return
 	}
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
-		Text: fmt.Sprintf("✏️ Edit «%s»\n\nChoose a field. API keys are never shown in full.", p.Name),
+		Text: fmt.Sprintf("✏️ Edit «%s»\n\nChoose a field. API keys are never shown in full.", keep(p.Name)),
 		Rows: [][]channel.Button{
 			{{Text: "Name", CallbackData: "ui:prvf:" + id + ":name"}},
 			{{Text: "Base URL", CallbackData: "ui:prvf:" + id + ":base_url"}},
@@ -226,7 +301,7 @@ func (e *Engine) uiModelDetail(ctx context.Context, msg channel.Message, id stri
 		imgGenMark = " · 🖼 fallback"
 	}
 	text := fmt.Sprintf("🤖 Model: %s%s%s\n\nWire ID: %s\nProvider: %s\nContext: %d\nTools: %v · Vision: %v · ImgGen: %v · Stream: %v",
-		m.DisplayName, mark, imgGenMark, m.ModelID, p.Name, cw,
+		keep(m.DisplayName), mark, imgGenMark, keep(m.ModelID), keep(p.Name), cw,
 		m.Capabilities.Tools, m.Capabilities.Images, m.Capabilities.ImageGeneration, m.Capabilities.Streaming)
 	rows := [][]channel.Button{
 		{{Text: "🟢 Use this model", CallbackData: "ui:mdlsel:" + id}},
@@ -243,7 +318,7 @@ func (e *Engine) uiModelDetail(ctx context.Context, msg channel.Message, id stri
 		},
 		{{Text: "🖼 Set as image-gen fallback", CallbackData: "ui:imggen:" + id}},
 		{{Text: "🗑 Delete Model", CallbackData: "ui:mdldelc:" + id}},
-		{{Text: "⬅ Provider", CallbackData: "ui:prv:" + m.ProviderID}},
+		{{Text: "⬅ Provider", CallbackData: "ui:prv:" + m.ProviderID}, {Text: "🧠 Models", CallbackData: "ui:models"}},
 	}
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: text, Rows: rows})
 }
@@ -262,7 +337,7 @@ func (e *Engine) uiConfirmDeleteModel(ctx context.Context, msg channel.Message, 
 		return
 	}
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
-		Text: fmt.Sprintf("⚠️ Delete model «%s»?\n\nThis cannot be undone.", m.DisplayName),
+		Text: fmt.Sprintf("⚠️ Delete model «%s»?\n\nThis cannot be undone.", keep(m.DisplayName)),
 		Rows: [][]channel.Button{{
 			{Text: "🔴 Yes, Delete", CallbackData: "ui:mdldel:" + id},
 			{Text: "🔵 No, Cancel", CallbackData: "ui:mdl:" + id},
@@ -283,54 +358,152 @@ func (e *Engine) uiStartAddModel(ctx context.Context, msg channel.Message, provi
 }
 
 func (e *Engine) uiAllModels(ctx context.Context, msg channel.Message, page int) {
-	list := e.providers.ListModels()
-	total := len(list)
-	if total == 0 {
+	e.ui.clear(wizKey(msg))
+	all := e.providers.ListModels()
+	if len(all) == 0 {
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
-			Text: "🧠 No models yet.\nAdd a provider first, then add models under it.",
+			Text: "⚙ Settings › 🧠 **Models**\n\nNo models yet.\nAdd a provider first, then add models under it.",
 			Rows: [][]channel.Button{
-				{{Text: "🔌 Providers", CallbackData: "ui:providers:0"}},
-				{{Text: "⬅ Settings", CallbackData: "ui:settings"}},
+				{{Text: "🔌 Providers", CallbackData: "ui:providers"}},
+				{{Text: "⬅ Settings", CallbackData: "ui:settings"}, {Text: "🏠 Home", CallbackData: "ui:home"}},
 			},
 		})
 		return
 	}
-	if page < 0 {
-		page = 0
+	st := e.listGet(msg, "models")
+	pnames := map[string]string{}
+	for _, p := range e.providers.ListProviders() {
+		pnames[p.ID] = p.Name
 	}
-	start := page * pageSizeModels
-	if start >= total {
-		page = 0
-		start = 0
-	}
-	end := start + pageSizeModels
-	if end > total {
-		end = total
+	var list []providers.Model
+	for _, m := range all {
+		switch {
+		case st.Provider != "" && m.ProviderID != st.Provider:
+			continue
+		case strings.Contains(st.Caps, "t") && !m.Capabilities.Tools:
+			continue
+		case strings.Contains(st.Caps, "v") && !m.Capabilities.Images:
+			continue
+		case strings.Contains(st.Caps, "i") && !m.Capabilities.ImageGeneration:
+			continue
+		case !matchQuery(st.Query, m.DisplayName, m.ModelID, pnames[m.ProviderID]):
+			continue
+		}
+		list = append(list, m)
 	}
 	active := e.providers.ActiveModelID()
-	text := fmt.Sprintf("🧠 Models  ·  page %d\n", page+1)
-	var rows [][]channel.Button
-	for _, m := range list[start:end] {
-		p, _ := e.providers.GetProvider(m.ProviderID)
+	start, end, pages, page := uikit.Bounds(len(list), pageSize, page)
+	e.rememberPage(msg, "models", page)
+	filtered := st.Provider != "" || st.Caps != "" || st.Query != ""
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "⚙ Settings › 🧠 **Models**\n\n%s", plural(len(list), "model", "models"))
+	if filtered {
+		fmt.Fprintf(&b, " of %d", len(all))
+	}
+	if pages > 1 {
+		fmt.Fprintf(&b, " · page %d/%d", page+1, pages)
+	}
+	b.WriteString(" · ✅ = active")
+	if filtered {
+		var f []string
+		if st.Provider != "" {
+			f = append(f, "🔌 "+keep(pnames[st.Provider]))
+		}
+		for _, c := range []struct{ k, label string }{{"t", "🛠 tools"}, {"v", "👁 vision"}, {"i", "🖼 image-gen"}} {
+			if strings.Contains(st.Caps, c.k) {
+				f = append(f, c.label)
+			}
+		}
+		if st.Query != "" {
+			f = append(f, "🔎 «"+keep(st.Query)+"»")
+		}
+		b.WriteString("\nFilter: " + strings.Join(f, " · "))
+	}
+	b.WriteString("\n")
+	var ids []string
+	if len(list) == 0 {
+		b.WriteString("\nNo model matches the filters.")
+	}
+	for i, m := range list[start:end] {
 		mark := ""
 		if m.ID == active {
 			mark = " ✅"
 		}
-		label := truncateUI(m.DisplayName+" · "+p.Name, 36) + mark
-		rows = append(rows, []channel.Button{{Text: "🤖 " + label, CallbackData: "ui:mdl:" + m.ID}})
+		fmt.Fprintf(&b, "\n%d. **%s**%s\n   %s", start+i+1, keep(truncRunes(m.DisplayName, 40)), mark, modelMeta(m, pnames[m.ProviderID]))
+		ids = append(ids, "ui:mdl:"+m.ID)
 	}
-	var nav []channel.Button
-	if page > 0 {
-		nav = append(nav, channel.Button{Text: "◀ Previous", CallbackData: fmt.Sprintf("ui:models:%d", page-1)})
+	if len(ids) > 0 {
+		b.WriteString("\n\nTap a number to open a model. 🔎 searches name, id and provider.")
 	}
-	if end < total {
-		nav = append(nav, channel.Button{Text: "Next ▶", CallbackData: fmt.Sprintf("ui:models:%d", page+1)})
+
+	chip := func(label string, on bool, data string) channel.Button {
+		if on {
+			label = "● " + label
+		}
+		return channel.Button{Text: label, CallbackData: data}
 	}
-	if len(nav) > 0 {
-		rows = append(rows, nav)
+	provLabel := "🔌 All providers ▾"
+	if st.Provider != "" {
+		provLabel = "🔌 " + keep(truncRunes(pnames[st.Provider], 14)) + " ▾"
 	}
-	rows = append(rows, []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}})
-	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: text, Rows: rows})
+	var t titledRows
+	t.add("Filter", []channel.Button{
+		{Text: provLabel, CallbackData: "ui:mpick:0"},
+		chip("🛠", strings.Contains(st.Caps, "t"), cb("mf", "t")),
+		chip("👁", strings.Contains(st.Caps, "v"), cb("mf", "v")),
+		chip("🖼", strings.Contains(st.Caps, "i"), cb("mf", "i")),
+		{Text: "🔎", CallbackData: cb("lq", "models")},
+	})
+	var quick []channel.Button
+	if am, ok := e.providers.GetModel(active); ok && active != "" {
+		quick = append(quick, channel.Button{Text: "★ " + keep(truncRunes(am.DisplayName, 24)), CallbackData: "ui:mdl:" + active})
+	}
+	if filtered {
+		quick = append(quick, channel.Button{Text: "✖ Clear filters", CallbackData: cb("lqx", "models")})
+	}
+	t.add("Quick picks", quick)
+	if len(ids) > 0 {
+		t.add("Pick a model", numberRow(start+1, ids))
+	}
+	t.add("Pages", pagerRows(page, pages, "models:{}")...)
+	t.add("Go to", []channel.Button{
+		{Text: "⬅ Settings", CallbackData: "ui:settings"},
+		{Text: "🔌 Providers", CallbackData: "ui:providers"},
+		{Text: "🏠 Home", CallbackData: "ui:home"},
+	})
+	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: t.rows, RowTitles: t.titles})
+}
+
+// uiModelProviderPicker chooses the provider filter of the models list.
+func (e *Engine) uiModelProviderPicker(ctx context.Context, msg channel.Message, page int) {
+	provs := e.providers.ListProviders()
+	start, end, pages, page := uikit.Bounds(len(provs), pageSize, page)
+	st := e.listGet(msg, "models")
+	var b strings.Builder
+	b.WriteString("⚙ Settings › 🧠 **Models** › 🔌 **Provider**\n\nShow models of one provider.")
+	if pages > 1 {
+		fmt.Fprintf(&b, " · page %d/%d", page+1, pages)
+	}
+	b.WriteString("\n")
+	var ids []string
+	for i, p := range provs[start:end] {
+		mark := ""
+		if p.ID == st.Provider {
+			mark = " ●"
+		}
+		fmt.Fprintf(&b, "\n%d. **%s**%s\n   %s", start+i+1, keep(truncRunes(p.Name, 40)), mark,
+			plural(len(e.providers.ListModelsByProvider(p.ID)), "model", "models"))
+		ids = append(ids, "ui:mp:"+p.ID)
+	}
+	var t titledRows
+	t.add("", []channel.Button{{Text: "🌐 All providers", CallbackData: "ui:mp:-"}})
+	if len(ids) > 0 {
+		t.add("Pick a provider", numberRow(start+1, ids))
+	}
+	t.add("Pages", pagerRows(page, pages, "mpick:{}")...)
+	t.add("Go to", []channel.Button{{Text: "⬅ Models", CallbackData: "ui:models"}, {Text: "🏠 Home", CallbackData: "ui:home"}})
+	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: t.rows, RowTitles: t.titles})
 }
 
 func (e *Engine) uiEditModelField(ctx context.Context, msg channel.Message, id, field string) {

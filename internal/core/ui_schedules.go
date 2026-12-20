@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gemechischala/awaki/internal/channel"
+	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/scheduler"
 )
 
@@ -56,7 +57,7 @@ func (e *Engine) uiSchedulesBoard(ctx context.Context, msg channel.Message) {
 		if shown >= maxRows {
 			break
 		}
-		label := scheduleButtonLabel(t)
+		label := uikit.Keep(scheduleButtonLabel(t))
 		rows = append(rows, []channel.Button{
 			{Text: label, CallbackData: "ui:sched:" + t.ID},
 		})

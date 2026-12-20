@@ -12,6 +12,7 @@ import (
 
 	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
 const acctCallbackMax = 60 // Telegram callback_data limit is 64 bytes
@@ -94,7 +95,7 @@ func (e *Engine) accountsBoard(ctx context.Context, msg channel.Message) {
 			continue
 		}
 		rows = append(rows, []channel.Button{{
-			Text:         acctEmoji(a) + " " + truncRunes(acctTitle(a), 28),
+			Text:         acctEmoji(a) + " " + uikit.Keep(truncRunes(acctTitle(a), 28)),
 			CallbackData: data,
 		}})
 	}

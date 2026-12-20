@@ -13,12 +13,13 @@ import (
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/project"
 	"github.com/gemechischala/awaki/internal/store"
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
 const (
-	pageSizeProjectList = 6
+	pageSizeProjectList = pageSize
 	pageSizePicker      = 6
-	pageSizeChatList    = 6
+	pageSizeChatList    = pageSize
 	detailRecentChats   = 4
 	cloudCacheTTL       = 30 * time.Second
 )
@@ -186,13 +187,13 @@ func projectStats(m project.Meta) string {
 // ---------------------------------------------------------------------------
 
 func (e *Engine) uiProjects(ctx context.Context, msg channel.Message, page int) {
-	e.ui.clear(wizKey(msg))
 	if e.projects == nil {
 		_ = msg.Reply.SendText(ctx, "Projects are not available.")
 		return
 	}
-	cat := e.projectCatalog(ctx)
-	if len(cat) == 0 {
+	e.ui.clear(wizKey(msg))
+	allCat := e.projectCatalog(ctx)
+	if len(allCat) == 0 {
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "📁 **Projects**\n\nNo projects yet.\n\nA project is a durable workspace — files persist, sync to cloud storage, and can hold many chats.",
 			Rows: [][]channel.Button{
@@ -202,55 +203,70 @@ func (e *Engine) uiProjects(ctx context.Context, msg channel.Message, page int) 
 		})
 		return
 	}
+	st := e.listGet(msg, "projects")
+	cat := allCat[:0:0]
+	for _, p := range allCat {
+		if matchQuery(st.Query, p.Name(), p.Meta.Slug) {
+			cat = append(cat, p)
+		}
+	}
+	switch st.Sort {
+	case "name":
+		sort.SliceStable(cat, func(i, j int) bool { return strings.ToLower(cat[i].Name()) < strings.ToLower(cat[j].Name()) })
+	case "chats":
+		sort.SliceStable(cat, func(i, j int) bool { return cat[i].Chats > cat[j].Chats })
+	}
 
-	start, end, pages, page := pageBounds(len(cat), pageSizeProjectList, page)
+	start, end, pages, page := uikit.Bounds(len(cat), pageSizeProjectList, page)
+	e.rememberPage(msg, "projects", page)
 	curSlug := e.currentProjectSlug()
 	now := nowFn()
 
+	sortLabel := map[string]string{"": "Recent", "name": "A–Z", "chats": "Most chats"}[st.Sort]
 	var b strings.Builder
 	fmt.Fprintf(&b, "📁 **Projects** · %d", len(cat))
 	if pages > 1 {
 		fmt.Fprintf(&b, " · page %d/%d", page+1, pages)
 	}
-	b.WriteString("\n")
-	var rows [][]channel.Button
+	fmt.Fprintf(&b, " · sorted: %s\n", sortLabel)
+	if st.Query != "" {
+		fmt.Fprintf(&b, "🔎 «%s»\n", keep(st.Query))
+	}
+	var ids []string
+	if len(cat) == 0 {
+		b.WriteString("\nNo project matches your search.")
+	}
 	for i, p := range cat[start:end] {
 		mark := ""
 		if p.Meta.Slug == curSlug {
 			mark = " ●"
 		}
-		fmt.Fprintf(&b, "\n%d. **%s**%s %s\n   %s · %s · %s", start+i+1, mdSafe(p.Name()), mark, code(p.Meta.Slug),
+		fmt.Fprintf(&b, "\n%d. **%s**%s %s\n   %s · %s · %s", start+i+1, keep(truncRunes(p.Name(), 40)), mark, code(p.Meta.Slug),
 			projectStats(p.Meta), plural(p.Chats, "chat", "chats"), ago(p.Last, now))
-		rows = append(rows, []channel.Button{{
-			Text:         truncRunes(fmt.Sprintf("📂 %d. %s · %d", start+i+1, p.Name(), p.Chats), 40),
-			CallbackData: cb("pd", p.Meta.Slug),
-		}})
+		ids = append(ids, cb("pd", p.Meta.Slug))
 	}
-	if nav := pageNav(page, pages, func(p int) string { return cb("projects", fmt.Sprint(p)) }); nav != nil {
-		rows = append(rows, nav)
+	if len(ids) > 0 {
+		b.WriteString("\n\n● = project of the current chat. Tap a number to see its chats.")
 	}
-	rows = append(rows,
-		[]channel.Button{{Text: "＋ New project", CallbackData: cb("projnew")}, {Text: "💬 New chat", CallbackData: cb("new")}},
-		[]channel.Button{{Text: "📜 All chats", CallbackData: cb("chats")}, {Text: "🏠 Home", CallbackData: cb("home")}},
-	)
-	b.WriteString("\n\n● = project of the current chat. Tap a project to see its chats.")
-	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: rows})
-}
 
-// pageNav renders ◀ n/m ▶ (nil when there is a single page).
-func pageNav(page, pages int, data func(int) string) []channel.Button {
-	if pages <= 1 {
-		return nil
+	var t titledRows
+	t.add("Sort & find", []channel.Button{
+		{Text: "↕ " + sortLabel, CallbackData: cb("psort")},
+		{Text: "🔎 Search", CallbackData: cb("lq", "projects")},
+		{Text: "＋ New project", CallbackData: cb("projnew")},
+	})
+	if st.Query != "" {
+		t.add("", []channel.Button{{Text: "✖ Clear search", CallbackData: cb("lqx", "projects")}})
 	}
-	var nav []channel.Button
-	if page > 0 {
-		nav = append(nav, channel.Button{Text: "◀ Prev", CallbackData: data(page - 1)})
+	if len(ids) > 0 {
+		t.add("Pick a project", numberRow(start+1, ids))
 	}
-	nav = append(nav, channel.Button{Text: fmt.Sprintf("%d/%d", page+1, pages), CallbackData: cb("noop")})
-	if page < pages-1 {
-		nav = append(nav, channel.Button{Text: "Next ▶", CallbackData: data(page + 1)})
-	}
-	return nav
+	t.add("Pages", pagerRows(page, pages, "projects:{}")...)
+	t.add("Go to",
+		[]channel.Button{{Text: "📜 All chats", CallbackData: cb("chats")}, {Text: "💬 New chat", CallbackData: cb("new")}},
+		[]channel.Button{{Text: "🏠 Home", CallbackData: cb("home")}},
+	)
+	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: t.rows, RowTitles: t.titles})
 }
 
 // currentProjectSlug is the project bound to the active chat ("" = none).
@@ -334,7 +350,7 @@ func (e *Engine) uiProjectDetail(ctx context.Context, msg channel.Message, slug,
 		if len(shown) > detailRecentChats {
 			shown = shown[:detailRecentChats]
 		}
-		lines, chatRows := chatListBlock(shown, 0, cur, now, false)
+		lines, chatRows := chatListBlock(shown, 0, cur, now, false, false)
 		b.WriteString("\n" + lines)
 		rows = append(rows, chatRows...)
 		if len(mine) > len(shown) {

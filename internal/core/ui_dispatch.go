@@ -7,6 +7,7 @@ import (
 
 	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
+	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/filemgr"
 	"github.com/gemechischala/awaki/internal/providers"
 	"github.com/rs/zerolog/log"
@@ -105,6 +106,11 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 	parts := strings.Split(data, ":")
 	if len(parts) < 2 {
 		return true
+	}
+	// A pending "go to page" / search prompt is abandoned by any other tap.
+	if w := e.ui.get(wizKey(msg)); w != nil && (w.Kind == "page_jump" || w.Kind == "list_search") &&
+		parts[1] != "pj" && parts[1] != "lq" {
+		e.ui.clear(wizKey(msg))
 	}
 	switch parts[1] {
 	case "home":
@@ -277,11 +283,7 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 	case "profile":
 		e.uiProfile(ctx, msg)
 	case "providers":
-		page := 0
-		if len(parts) >= 3 {
-			page = parsePage(parts[2])
-		}
-		e.uiProvidersList(ctx, msg, page)
+		e.uiProvidersList(ctx, msg, e.pageArg(msg, "providers", parts, 2))
 	case "mcp":
 		if len(parts) >= 3 {
 			e.cmdMCPDetail(ctx, msg, parts[2])
@@ -291,11 +293,7 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 	case "mcpadd":
 		e.uiStartAddMCP(ctx, msg)
 	case "skills":
-		page := 0
-		if len(parts) >= 3 {
-			page = parsePage(parts[2])
-		}
-		e.cmdSkillsList(ctx, msg, page)
+		e.cmdSkillsList(ctx, msg, e.pageArg(msg, "skills", parts, 2))
 	case "skilladd":
 		e.uiStartAddSkill(ctx, msg)
 	case "skillmarket":
@@ -388,17 +386,73 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 			e.startMCPUpdateKey(ctx, msg, name)
 		}
 	case "models":
-		page := 0
-		if len(parts) >= 3 {
-			page = parsePage(parts[2])
+		e.uiAllModels(ctx, msg, e.pageArg(msg, "models", parts, 2))
+	case "mpick":
+		e.uiModelProviderPicker(ctx, msg, argPage(parts, 2))
+	case "mf": // toggle a capability filter on the models list
+		if len(parts) >= 3 && len(parts[2]) == 1 && strings.Contains("tvi", parts[2]) {
+			e.listUpdate(msg, "models", func(s *listState) {
+				if strings.Contains(s.Caps, parts[2]) {
+					s.Caps = strings.ReplaceAll(s.Caps, parts[2], "")
+				} else {
+					s.Caps += parts[2]
+				}
+				s.Page = 0
+			})
 		}
-		e.uiAllModels(ctx, msg, page)
+		e.uiAllModels(ctx, msg, 0)
+	case "mp": // provider filter ("-" = all providers)
+		if len(parts) >= 3 {
+			pid := parts[2]
+			if pid == "-" {
+				pid = ""
+			}
+			e.listUpdate(msg, "models", func(s *listState) { s.Provider, s.Page = pid, 0 })
+		}
+		e.uiAllModels(ctx, msg, 0)
+	case "pj": // "go to page" prompt
+		e.uiPageJumpStart(ctx, msg, data)
+	case "lq": // search prompt: ui:lq:<list>[:<arg>]
+		if len(parts) >= 3 {
+			e.uiListSearchStart(ctx, msg, parts[2], argStr(parts, 3))
+		}
+	case "lqx": // clear search/filters
+		if len(parts) >= 3 {
+			e.uiListClear(ctx, msg, parts[2], argStr(parts, 3))
+		}
+	case "lback": // leave the search prompt without changing anything
+		if len(parts) >= 3 {
+			e.ui.clear(wizKey(msg))
+			e.renderList(ctx, msg, parts[2], argStr(parts, 3), e.listGet(msg, parts[2]).Page)
+		}
+	case "cmode": // chats: open | manage
+		if len(parts) >= 3 {
+			mode := ""
+			if parts[2] == "manage" {
+				mode = "manage"
+			}
+			e.listUpdate(msg, "chats", func(s *listState) { s.Mode = mode })
+			e.uiChats(ctx, msg, parseScope(argStr(parts, 3)), e.listGet(msg, "chats").Page)
+		}
+	case "psort": // projects: cycle recent → name → chats
+		e.listUpdate(msg, "projects", func(s *listState) {
+			switch s.Sort {
+			case "":
+				s.Sort = "name"
+			case "name":
+				s.Sort = "chats"
+			default:
+				s.Sort = ""
+			}
+			s.Page = 0
+		})
+		e.uiProjects(ctx, msg, 0)
 	case "prvadd":
 		e.uiStartAddProvider(ctx, msg)
 	case "prv":
 		if len(parts) >= 3 {
 			e.ui.clear(wizKey(msg))
-			e.uiProviderDetail(ctx, msg, parts[2], 0)
+			e.uiProviderDetail(ctx, msg, parts[2], -1)
 		}
 	case "prvpage":
 		if len(parts) >= 4 {
@@ -589,7 +643,7 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 			for _, f := range files {
 				text += "• " + f.Name + "\n"
 				rows = append(rows, []channel.Button{
-					{Text: "📄 " + truncateUI(f.Name, 40), CallbackData: "ui:mem:" + f.Name},
+					{Text: "📄 " + uikit.Keep(truncateUI(f.Name, 40)), CallbackData: "ui:mem:" + f.Name},
 				})
 			}
 			rows = append(rows, []channel.Button{{Text: "⬅ Settings", CallbackData: "ui:settings"}})
@@ -672,6 +726,10 @@ func (e *Engine) handleWizardInput(ctx context.Context, msg channel.Message, w *
 		return true
 	}
 	switch w.Kind {
+	case "page_jump":
+		return e.wizardPageJump(ctx, msg, w, text)
+	case "list_search":
+		return e.wizardListSearch(ctx, msg, w, text)
 	case "add_provider":
 		return e.wizardAddProvider(ctx, msg, w, text)
 	case "add_schedule":
@@ -731,7 +789,7 @@ func (e *Engine) wizardAddProvider(ctx context.Context, msg channel.Message, w *
 		e.ui.setStep(wizKey(msg), "base_url")
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "➕ Step 2/4 — Base URL\n\nSend the API base URL.\nExample: https://openrouter.ai/api/v1",
-			Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:providers:0"}}},
+			Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:providers"}}},
 		})
 	case "base_url":
 		if !strings.HasPrefix(text, "http://") && !strings.HasPrefix(text, "https://") {
@@ -746,7 +804,7 @@ func (e *Engine) wizardAddProvider(ctx context.Context, msg channel.Message, w *
 				Text: p.DisplayName(), CallbackData: "ui:proto:" + protocolShort(p),
 			}})
 		}
-		rows = append(rows, []channel.Button{{Text: "❌ Cancel", CallbackData: "ui:providers:0"}})
+		rows = append(rows, []channel.Button{{Text: "❌ Cancel", CallbackData: "ui:providers"}})
 		e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 			Text: "➕ Step 3/4 — Protocol\n\nChoose the API wire format:",
 			Rows: rows,
@@ -788,7 +846,7 @@ func (e *Engine) wizardPickProtocol(ctx context.Context, msg channel.Message, sh
 	e.ui.setStep(wizKey(msg), "api_key")
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{
 		Text: "➕ Step 4/4 — API key\n\nSend the API key. It is stored locally and only shown masked.",
-		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:providers:0"}}},
+		Rows: [][]channel.Button{{{Text: "❌ Cancel", CallbackData: "ui:providers"}}},
 	})
 	return true
 }
@@ -882,6 +940,13 @@ func (e *Engine) wizardEditModel(ctx context.Context, msg channel.Message, w *ui
 }
 
 // argPage parses an optional numeric page argument at parts[i].
+func argStr(parts []string, i int) string {
+	if len(parts) > i {
+		return strings.Join(parts[i:], ":")
+	}
+	return ""
+}
+
 func argPage(parts []string, i int) int {
 	if len(parts) > i {
 		return parsePage(parts[i])

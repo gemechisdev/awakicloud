@@ -11,6 +11,7 @@ import (
 
 	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
+	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/core/agent"
 	"github.com/gemechischala/awaki/internal/core/chat"
 	"github.com/gemechischala/awaki/internal/core/prompt"
@@ -77,6 +78,8 @@ type Engine struct {
 	// navMu serialises chat/project navigation (new, resume, move, rename,
 	// create) so double-taps and concurrent callbacks cannot interleave.
 	navMu          sync.Mutex
+	// lists keeps per-user search/filter/page state of the paged screens.
+	lists listStates
 	cloud          cloudCache
 	healthSnapshot func() map[string]any
 
@@ -818,7 +821,7 @@ func (e *Engine) cmdMemory(ctx context.Context, msg channel.Message) {
 		for _, f := range files {
 			text += "• " + f.Name + "\n"
 			rows = append(rows, []channel.Button{
-				{Text: "📄 " + truncateUI(f.Name, 40), CallbackData: "ui:mem:" + f.Name},
+				{Text: "📄 " + uikit.Keep(truncateUI(f.Name, 40)), CallbackData: "ui:mem:" + f.Name},
 			})
 		}
 		rows = append(rows, []channel.Button{{Text: "⬅ Home", CallbackData: "ui:home"}})
