@@ -8,8 +8,8 @@ import (
 	"time"
 
 	"github.com/gemechischala/awaki/internal/channel"
-	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/scheduler"
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
 func (e *Engine) uiSchedulesBoard(ctx context.Context, msg channel.Message) {

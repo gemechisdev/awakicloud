@@ -12,18 +12,18 @@ import (
 
 // Provider is a resolved connection + model used for one agent run.
 type Provider struct {
-	RateKey, RateLimit string // per-provider request limit, see ParseRates
-	ID              string        `json:"id"`
-	Label           string        `json:"label"`
-	Model           string        `json:"model"` // wire model id sent to the API
-	BaseURL         string        `json:"base_url,omitempty"`
-	APIKey          string        `json:"-"`
-	Format          string        `json:"format,omitempty"` // "openai" | "anthropic" | "gemini"
-	ContextWindow   int           `json:"context_window"`
-	SupportsVision  bool          `json:"supports_vision,omitempty"`
-	InputPricePerM  float64       `json:"-"`
-	OutputPricePerM float64       `json:"-"`
-	Timeout         time.Duration `json:"-"`
+	RateKey, RateLimit string        // per-provider request limit, see ParseRates
+	ID                 string        `json:"id"`
+	Label              string        `json:"label"`
+	Model              string        `json:"model"` // wire model id sent to the API
+	BaseURL            string        `json:"base_url,omitempty"`
+	APIKey             string        `json:"-"`
+	Format             string        `json:"format,omitempty"` // "openai" | "anthropic" | "gemini"
+	ContextWindow      int           `json:"context_window"`
+	SupportsVision     bool          `json:"supports_vision,omitempty"`
+	InputPricePerM     float64       `json:"-"`
+	OutputPricePerM    float64       `json:"-"`
+	Timeout            time.Duration `json:"-"`
 }
 
 var aliases = map[string]string{

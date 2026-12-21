@@ -6,9 +6,9 @@ import (
 	"strings"
 
 	"github.com/gemechischala/awaki/internal/channel"
-	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/channel/telegram/rich"
 	"github.com/gemechischala/awaki/internal/tasks"
+	"github.com/gemechischala/awaki/internal/uikit"
 )
 
 func (e *Engine) uiTasksBoard(ctx context.Context, msg channel.Message) {

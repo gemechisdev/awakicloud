@@ -35,7 +35,7 @@ func (r *fakeReplier) SendFile(_ context.Context, path, _ string) error {
 	r.mu.Unlock()
 	return nil
 }
-func (r *fakeReplier) SendTyping(context.Context) error               { return nil }
+func (r *fakeReplier) SendTyping(context.Context) error { return nil }
 func (r *fakeReplier) SendAsk(context.Context, string, transport.AskKind, []transport.AskOption) error {
 	return nil
 }
@@ -70,6 +70,7 @@ func (f *fakeChannel) SendOrEditKeyboardToOwner(_ context.Context, id int, km ch
 	f.edits = append(f.edits, id)
 	f.mu.Unlock()
 }
+
 // SendRichScreen completes the keyboardSender interface; rich screens are
 // recorded exactly like classic keyboards so tests see every screen.
 func (f *fakeChannel) SendRichScreen(_ context.Context, km channel.KeyboardMessage, editMsgID int) (int, error) {

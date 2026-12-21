@@ -11,7 +11,6 @@ import (
 
 	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
-	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/core/agent"
 	"github.com/gemechischala/awaki/internal/core/chat"
 	"github.com/gemechischala/awaki/internal/core/prompt"
@@ -28,6 +27,7 @@ import (
 	"github.com/gemechischala/awaki/internal/tools"
 	systemtools "github.com/gemechischala/awaki/internal/tools/system"
 	"github.com/gemechischala/awaki/internal/transport"
+	"github.com/gemechischala/awaki/internal/uikit"
 
 	"github.com/rs/zerolog/log"
 )
@@ -77,9 +77,9 @@ type Engine struct {
 
 	// navMu serialises chat/project navigation (new, resume, move, rename,
 	// create) so double-taps and concurrent callbacks cannot interleave.
-	navMu          sync.Mutex
+	navMu sync.Mutex
 	// lists keeps per-user search/filter/page state of the paged screens.
-	lists listStates
+	lists          listStates
 	cloud          cloudCache
 	healthSnapshot func() map[string]any
 
@@ -520,7 +520,7 @@ func (e *Engine) runAgent(ctx context.Context, msg channel.Message) {
 				"3) /models to select\n\n"+
 				"Example:\n"+
 				"/provider_add OpenRouter|openai_chat_completions|https://openrouter.ai/api/v1|sk-or-v1-...\n"+
-				"/model_add OpenRouter|anthropic/claude-sonnet-4.6|Claude\n\n(" + err.Error() + ")")
+				"/model_add OpenRouter|anthropic/claude-sonnet-4.6|Claude\n\n("+err.Error()+")")
 			return
 		}
 	}

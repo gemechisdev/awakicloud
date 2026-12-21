@@ -41,6 +41,8 @@ func (a *Adapter) Call(
 	tools []types.ToolDef,
 	maxTokens int,
 ) (*types.Response, error) {
+	// Repair dangling functionCall / orphaned functionResponse pairing.
+	messages = types.NormalizeToolHistory(messages)
 	model = strings.TrimPrefix(model, "models/")
 	reqBody := buildRequest(systemPrompt, messages, tools, maxTokens)
 
@@ -239,13 +241,7 @@ func buildRequest(system string, messages []types.Message, tools []types.ToolDef
 				if name == "" {
 					name = "tool"
 				}
-				var resp any
-				if err := json.Unmarshal([]byte(b.ToolOutput), &resp); err != nil {
-					resp = map[string]any{"result": b.ToolOutput}
-					if b.ToolIsErr {
-						resp = map[string]any{"error": b.ToolOutput}
-					}
-				}
+				resp := functionResponse(b)
 				parts = append(parts, genPart{FunctionResponse: &genFunctionResp{
 					Name:     name,
 					Response: resp,
@@ -258,6 +254,20 @@ func buildRequest(system string, messages []types.Message, tools []types.ToolDef
 		req.Contents = append(req.Contents, genContent{Role: role, Parts: parts})
 	}
 	return req
+}
+
+// functionResponse builds the response object. Gemini requires a JSON object,
+// so arrays, numbers and plain text are wrapped.
+func functionResponse(b types.ContentBlock) map[string]any {
+	out := types.EnsureNonEmptyToolOutput(b.ToolOutput)
+	var obj map[string]any
+	if json.Unmarshal([]byte(out), &obj) == nil && obj != nil {
+		return obj
+	}
+	if b.ToolIsErr {
+		return map[string]any{"error": out}
+	}
+	return map[string]any{"result": out}
 }
 
 // --- response types ---

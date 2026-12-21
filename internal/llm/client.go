@@ -2,12 +2,15 @@ package llm
 
 import (
 	"context"
+	"encoding/json"
 	"time"
 
 	types "github.com/gemechischala/awaki/internal/domain"
 	anthpkg "github.com/gemechischala/awaki/internal/llm/anthropic"
 	geminipkg "github.com/gemechischala/awaki/internal/llm/gemini"
 	oaipkg "github.com/gemechischala/awaki/internal/llm/openai"
+
+	"github.com/rs/zerolog/log"
 )
 
 type (
@@ -147,8 +150,10 @@ func (c *Client) Call(ctx context.Context, messages []Message, opts CallOptions)
 		if ContinuationEnabled() && !opts.Stateless {
 			if cont, ok := c.adapter.(Continuer); ok && cont.SupportsContinuation() {
 				resp, err := cont.CallContinue(callCtx, c.model, sys, opts.PreviousID, messages, tools, maxTokens)
-				// Fall back to full history, except on 429 (handled below).
-				if err == nil || (len(rates) > 0 && isRateLimited(err)) {
+				// Fall back to Call, except on 429 (handled below). With a
+				// PreviousID, messages is only the new tail: return the error so
+				// the caller can resend the full history.
+				if err == nil || opts.PreviousID != "" || types.IsRequestTooLarge(err) || (len(rates) > 0 && isRateLimited(err)) {
 					return resp, err
 				}
 			}
@@ -166,6 +171,19 @@ func (c *Client) Call(ctx context.Context, messages []Message, opts CallOptions)
 		if perr := pause(ctx, window); perr != nil {
 			return nil, perr
 		}
+		resp, err = send()
+	}
+	// 413: cut the largest blocks in a copy of the history and try again.
+	for try := 0; try < 2 && types.IsRequestTooLarge(err) && ctx.Err() == nil; try++ {
+		size := messagesSize(messages)
+		toolJSON, _ := json.Marshal(tools)
+		log.Warn().Int("message_bytes", size).Int("system_bytes", len(sys)).Int("tool_bytes", len(toolJSON)).
+			Msg("llm: request too large, trimming history")
+		smaller := shrinkMessages(messages, size*6/10)
+		if messagesSize(smaller) >= size {
+			break // nothing left to trim: tools or system prompt are the problem
+		}
+		messages = smaller
 		resp, err = send()
 	}
 	return resp, err

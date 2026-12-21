@@ -3,9 +3,9 @@ package telegram
 import (
 	"context"
 	"fmt"
-	"regexp"
 	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/transport"
+	"regexp"
 	"strings"
 
 	"github.com/go-telegram/bot/models"
@@ -135,9 +135,10 @@ func (c *Channel) convertAndDispatch(ctx context.Context, msgs []*models.Message
 	text := strings.Join(textParts, "\n\n")
 
 	var fileTexts []string
+	budget := maxInlineTotal
 	for _, att := range attachments {
 		if !strings.HasPrefix(att.MimeType, "image/") && isTextMIME(att.MimeType) {
-			fileTexts = append(fileTexts, fmt.Sprintf("[File: %s]\n```\n%s\n```", att.Filename, string(att.Data)))
+			fileTexts = append(fileTexts, inlineFile(att.Filename, att.Data, &budget))
 		}
 	}
 
@@ -343,4 +344,21 @@ func isWizardWord(text string) bool {
 		return true
 	}
 	return false
+}
+
+// Text files are inlined only when small: the message is resent on every LLM
+// call, and every attachment is also saved to disk for the agent to read.
+const (
+	maxInlineFile  = 16 << 10
+	maxInlineTotal = 48 << 10
+	previewBytes   = 2 << 10
+)
+
+func inlineFile(name string, data []byte, budget *int) string {
+	if len(data) <= maxInlineFile && len(data) <= *budget {
+		*budget -= len(data)
+		return fmt.Sprintf("[File: %s]\n```\n%s\n```", name, data)
+	}
+	preview := strings.ToValidUTF8(string(data[:min(len(data), previewBytes)]), "")
+	return fmt.Sprintf("[File: %s — %d bytes, too large to inline. Read the saved copy listed below. Preview:]\n```\n%s\n```", name, len(data), preview)
 }

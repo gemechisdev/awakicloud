@@ -15,6 +15,16 @@ import (
 // SupportsContinuation uses Gemini Interactions API (previous_interaction_id).
 func (a *Adapter) SupportsContinuation() bool { return true }
 
+// interactionsURL adds the API version only if the base URL lacks one (the
+// default base already ends in /v1beta).
+func interactionsURL(base string) string {
+	base = strings.TrimRight(base, "/")
+	if strings.HasSuffix(base, "/v1beta") || strings.HasSuffix(base, "/v1") {
+		return base + "/interactions"
+	}
+	return base + "/v1beta/interactions"
+}
+
 // CallContinue creates an Interaction, optionally chained from previousID.
 // When previousID is set, only newMessages are sent as input (not full history).
 func (a *Adapter) CallContinue(
@@ -24,20 +34,16 @@ func (a *Adapter) CallContinue(
 	tools []types.ToolDef,
 	maxTokens int,
 ) (*types.Response, error) {
-	base := strings.TrimRight(a.baseURL, "/")
-	if base == "" {
-		base = "https://generativelanguage.googleapis.com"
+	url := interactionsURL(a.baseURL)
+	if previousID == "" {
+		newMessages = types.NormalizeToolHistory(newMessages)
 	}
-	// Interactions live under v1beta/interactions
-	url := base + "/v1beta/interactions?key=" + a.apiKey
-
-	input := messagesToInteractionInput(newMessages)
-	// Never omit or null input — strict gateways reject that.
-	if input == nil || input == "" {
-		input = "Hello"
+	input := interactionSteps(newMessages)
+	if len(input) == 0 {
+		input = []map[string]any{{"type": "user_input", "content": []map[string]any{textContent("Hello")}}}
 	}
 	body := map[string]any{
-		"model": model,
+		"model": strings.TrimPrefix(model, "models/"),
 		"input": input,
 		"store": true,
 	}
@@ -53,14 +59,13 @@ func (a *Adapter) CallContinue(
 	if len(tools) > 0 {
 		decls := make([]map[string]any, 0, len(tools))
 		for _, t := range tools {
-			decls = append(decls, map[string]any{
-				"name":        t.Name,
-				"description": t.Description,
-				"parameters":  t.Parameters,
-			})
+			d := map[string]any{"type": "function", "name": t.Name, "description": t.Description}
+			if params := cleanGeminiSchema(t.Parameters); params != nil {
+				d["parameters"] = params
+			}
+			decls = append(decls, d)
 		}
-		// Classic generateContent-compatible shape
-		body["tools"] = []map[string]any{{"functionDeclarations": decls}}
+		body["tools"] = decls
 	}
 
 	raw, err := json.Marshal(body)
@@ -73,6 +78,7 @@ func (a *Adapter) CallContinue(
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json")
+	req.Header.Set("x-goog-api-key", a.apiKey) // keeps the key out of URLs in errors
 	resp, err := a.client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("gemini interactions POST %s: http: %w", url, err)
@@ -89,87 +95,57 @@ func (a *Adapter) CallContinue(
 	return parseInteractionResponse(data)
 }
 
-func messagesToInteractionInput(msgs []types.Message) any {
-	// Prefer simple string when single user text turn; else structured contents-like list.
-	if len(msgs) == 1 && msgs[0].Role == types.RoleUser {
-		var onlyText string
-		onlyTextOK := true
-		for _, b := range msgs[0].Content {
-			if b.Type == "text" || b.Type == "" {
-				onlyText += b.Text
-			} else {
-				onlyTextOK = false
-				break
+func textContent(s string) map[string]any { return map[string]any{"type": "text", "text": s} }
+
+// interactionSteps converts the transcript to Interactions "steps".
+func interactionSteps(msgs []types.Message) []map[string]any {
+	var steps []map[string]any
+	for _, msg := range msgs {
+		kind := "user_input"
+		if msg.Role == types.RoleAssistant {
+			kind = "model_output"
+		}
+		var content []map[string]any
+		flush := func() {
+			if len(content) > 0 {
+				steps = append(steps, map[string]any{"type": kind, "content": content})
+				content = nil
 			}
 		}
-		if onlyTextOK && onlyText != "" {
-			return onlyText
-		}
-	}
-	// Structured: mirror generateContent contents for multi-part / tool turns.
-	var contents []genContent
-	for _, msg := range msgs {
-		role := "user"
-		if msg.Role == types.RoleAssistant {
-			role = "model"
-		}
-		var parts []genPart
 		for _, b := range msg.Content {
 			switch b.Type {
 			case "text", "":
 				if b.Text != "" {
-					parts = append(parts, genPart{Text: b.Text})
+					content = append(content, textContent(b.Text))
+				}
+			case "image":
+				if b.ImageData != "" {
+					content = append(content, map[string]any{"type": "image", "mime_type": b.MimeType, "data": b.ImageData})
 				}
 			case "tool_use":
-				args := b.ToolInput
-				if len(args) == 0 {
-					args = json.RawMessage(`{}`)
-				}
-				parts = append(parts, genPart{
-					FunctionCall:     &genFunctionCall{Name: b.ToolName, Args: args},
-					ThoughtSignature: b.ThoughtSignature,
+				flush()
+				steps = append(steps, map[string]any{
+					"type": "function_call", "id": b.ToolUseID, "name": b.ToolName,
+					"arguments": json.RawMessage(types.SanitizeToolArguments(b.ToolInput)),
 				})
-				role = "model"
 			case "tool_result":
-				role = "user"
-				name := b.ToolName
-				if name == "" {
-					name = "tool"
-				}
-				var resp any
-				if err := json.Unmarshal([]byte(b.ToolOutput), &resp); err != nil {
-					resp = map[string]any{"result": b.ToolOutput}
-					if b.ToolIsErr {
-						resp = map[string]any{"error": b.ToolOutput}
-					}
-				}
-				parts = append(parts, genPart{FunctionResponse: &genFunctionResp{Name: name, Response: resp}})
+				flush()
+				steps = append(steps, map[string]any{
+					"type": "function_result", "call_id": b.ToolUseID, "name": b.ToolName,
+					"result": []map[string]any{textContent(types.EnsureNonEmptyToolOutput(b.ToolOutput))},
+				})
 			}
 		}
-		if len(parts) > 0 {
-			contents = append(contents, genContent{Role: role, Parts: parts})
-		}
+		flush()
 	}
-	if len(contents) == 0 {
-		return ""
-	}
-	return contents
+	return steps
 }
 
 type interactionResponse struct {
-	ID         string `json:"id"`
-	OutputText string `json:"output_text"`
-	Outputs    []struct {
-		Type    string `json:"type"`
-		Content []struct {
-			Type string `json:"type"`
-			Text string `json:"text"`
-		} `json:"content"`
-		Name      string          `json:"name"`
-		Arguments json.RawMessage `json:"arguments"`
-	} `json:"outputs"`
+	ID    string `json:"id"`
 	Steps []struct {
 		Type    string `json:"type"`
+		ID      string `json:"id"`
 		Content []struct {
 			Type string `json:"type"`
 			Text string `json:"text"`
@@ -178,11 +154,8 @@ type interactionResponse struct {
 		Arguments json.RawMessage `json:"arguments"`
 	} `json:"steps"`
 	Usage struct {
-		InputTokens  int `json:"input_tokens"`
-		OutputTokens int `json:"output_tokens"`
-		// legacy names
-		PromptTokenCount     int `json:"promptTokenCount"`
-		CandidatesTokenCount int `json:"candidatesTokenCount"`
+		InputTokens  int `json:"total_input_tokens"`
+		OutputTokens int `json:"total_output_tokens"`
 	} `json:"usage"`
 }
 
@@ -196,61 +169,36 @@ func parseInteractionResponse(body []byte) (*types.Response, error) {
 		ContinuationID: ir.ID,
 		InputTokens:    ir.Usage.InputTokens,
 		OutputTokens:   ir.Usage.OutputTokens,
+		StopReason:     "end_turn",
 	}
-	if out.InputTokens == 0 {
-		out.InputTokens = ir.Usage.PromptTokenCount
-	}
-	if out.OutputTokens == 0 {
-		out.OutputTokens = ir.Usage.CandidatesTokenCount
-	}
-
-	hasTool := false
-	// Prefer outputs[], then steps, then output_text
-	for i, o := range ir.Outputs {
-		switch o.Type {
-		case "function_call", "tool_call":
-			hasTool = true
-			args := o.Arguments
-			if len(args) == 0 {
-				args = json.RawMessage(`{}`)
-			}
-			out.Content = append(out.Content, types.ToolUseBlock(fmt.Sprintf("call_%d", i), o.Name, args))
-		default:
-			for _, c := range o.Content {
-				if c.Text != "" {
-					out.Content = append(out.Content, types.TextBlock(c.Text))
-				}
-			}
+	// The timeline may echo earlier turns: only read what follows the last input.
+	start := 0
+	for i, s := range ir.Steps {
+		if s.Type == "user_input" || s.Type == "function_result" {
+			start = i + 1
 		}
 	}
-	if len(out.Content) == 0 {
-		for i, s := range ir.Steps {
-			if s.Type == "function_call" || s.Type == "tool_call" || s.Name != "" && s.Arguments != nil {
-				hasTool = true
-				args := s.Arguments
-				if len(args) == 0 {
-					args = json.RawMessage(`{}`)
-				}
-				name := s.Name
-				if name == "" {
-					name = "tool"
-				}
-				out.Content = append(out.Content, types.ToolUseBlock(fmt.Sprintf("call_%d", i), name, args))
-			}
+	for i, s := range ir.Steps[start:] {
+		switch s.Type {
+		case "model_output":
 			for _, c := range s.Content {
 				if c.Text != "" {
 					out.Content = append(out.Content, types.TextBlock(c.Text))
 				}
 			}
+		case "function_call":
+			id := s.ID
+			if id == "" {
+				id = fmt.Sprintf("call_%s_%d", ir.ID, i)
+			}
+			out.Content = append(out.Content, types.ToolUseBlock(id, s.Name,
+				json.RawMessage(types.SanitizeToolArguments(s.Arguments))))
+			out.StopReason = "tool_use"
 		}
 	}
-	if len(out.Content) == 0 && ir.OutputText != "" {
-		out.Content = append(out.Content, types.TextBlock(ir.OutputText))
-	}
-	if hasTool {
-		out.StopReason = "tool_use"
-	} else {
-		out.StopReason = "end_turn"
+	if len(out.Content) == 0 {
+		// Treat as a failure so the caller falls back instead of ending silently.
+		return nil, fmt.Errorf("gemini interactions: response has no output steps")
 	}
 	return out, nil
 }

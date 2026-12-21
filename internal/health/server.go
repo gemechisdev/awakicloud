@@ -142,11 +142,11 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_ = json.NewEncoder(w).Encode(map[string]any{
-		"status":          "ok",
-		"time":            time.Now().UTC().Format(time.RFC3339),
-		"uptime_seconds":  upSec,
-		"uptime":          upHuman,
-		"started_at":      s.startedAt.Format(time.RFC3339),
+		"status":         "ok",
+		"time":           time.Now().UTC().Format(time.RFC3339),
+		"uptime_seconds": upSec,
+		"uptime":         upHuman,
+		"started_at":     s.startedAt.Format(time.RFC3339),
 	})
 }
 

@@ -127,11 +127,11 @@ func askUserTool() types.Tool {
 
 func showActionsTool() types.Tool {
 	return types.Tool{
-		Name:        "show_actions",
-		Label:       "Showing actions",
-		Interactive: false,
+		Name:         "show_actions",
+		Label:        "Showing actions",
+		Interactive:  false,
 		ParallelSafe: true,
-		Description: "Show interactive buttons the user can tap. Each button injects its value as a user message to the agent (or answers a pending ask_user). Use for quick choices mid-run without blocking. Prefer ask_user when you must wait for an answer before continuing.",
+		Description:  "Show interactive buttons the user can tap. Each button injects its value as a user message to the agent (or answers a pending ask_user). Use for quick choices mid-run without blocking. Prefer ask_user when you must wait for an answer before continuing.",
 		Parameters: map[string]any{
 			"prompt": map[string]any{
 				"type":        "string",

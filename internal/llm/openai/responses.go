@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	types "github.com/gemechischala/awaki/internal/domain"
@@ -62,6 +63,10 @@ func (a *ResponsesAdapter) CallContinue(
 	tools []types.ToolDef,
 	maxTokens int,
 ) (*types.Response, error) {
+	// With previousID the calls are stored server-side; send results untouched.
+	if previousID == "" {
+		messages = types.NormalizeToolHistory(messages)
+	}
 	input := messagesToResponsesInput(messages)
 	// Never omit/null/empty input — gateways reject that the same way as empty messages.
 	if input == nil || input == "" {
@@ -160,10 +165,7 @@ func messagesToResponsesInput(msgs []types.Message) any {
 				if b.ToolUseID == "" {
 					continue
 				}
-				outText := b.ToolOutput
-				if outText == "" {
-					outText = "(empty tool result)"
-				}
+				outText := types.EnsureNonEmptyToolOutput(b.ToolOutput)
 				items = append(items, map[string]any{
 					"type":    "function_call_output",
 					"call_id": b.ToolUseID,
@@ -174,9 +176,12 @@ func messagesToResponsesInput(msgs []types.Message) any {
 				if b.ToolName == "" && b.ToolUseID == "" {
 					continue
 				}
-				args := string(b.ToolInput)
-				if args == "" {
-					args = "{}"
+				args := types.SanitizeToolArguments(b.ToolInput)
+				// Text goes before the calls, so nothing sits between a
+				// function_call and its function_call_output.
+				if role == "assistant" && text.Len() > 0 {
+					items = append(items, map[string]any{"type": "message", "role": role, "content": text.String()})
+					text.Reset()
 				}
 				items = append(items, map[string]any{
 					"type":      "function_call",
@@ -200,7 +205,9 @@ func messagesToResponsesInput(msgs []types.Message) any {
 	if len(items) == 0 {
 		return "Hello"
 	}
-	if !hasUser {
+	// Tool results are already a valid request; don't invent a user "Hello".
+	hasOutput := slices.ContainsFunc(items, func(it map[string]any) bool { return it["type"] == "function_call_output" })
+	if !hasUser && !hasOutput {
 		items = append(items, map[string]any{
 			"type":    "message",
 			"role":    "user",

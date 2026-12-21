@@ -70,7 +70,6 @@ func escapeHTMLAttr(s string) string {
 	return escapeHTML(s)
 }
 
-
 // parseGFMTable tries to read a GFM table starting at lines[i].
 // Returns the HTML table, the number of lines consumed, and true on success.
 func parseGFMTable(lines []string, i int) (html string, consumed int, ok bool) {
@@ -372,12 +371,12 @@ func inlineMDToHTML(s string) string {
 }
 
 var (
-	linkRE    = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
-	boldRE    = regexp.MustCompile(`\*\*(.+?)\*\*|__(.+?)__`)
-	italicRE  = regexp.MustCompile(`(?:^|[^*])\*([^*]+?)\*(?:[^*]|$)`)
+	linkRE   = regexp.MustCompile(`\[([^\]]+)\]\(([^)]+)\)`)
+	boldRE   = regexp.MustCompile(`\*\*(.+?)\*\*|__(.+?)__`)
+	italicRE = regexp.MustCompile(`(?:^|[^*])\*([^*]+?)\*(?:[^*]|$)`)
 	// Simpler italic that works after bold replacement
-	italicRE2 = regexp.MustCompile(`\*([^*\n]+?)\*|_([^_\n]+?)_`)
-	strikeRE  = regexp.MustCompile(`~~(.+?)~~`)
+	italicRE2    = regexp.MustCompile(`\*([^*\n]+?)\*|_([^_\n]+?)_`)
+	strikeRE     = regexp.MustCompile(`~~(.+?)~~`)
 	codeRE       = regexp.MustCompile("`([^`]+)`")
 	spoilerRE    = regexp.MustCompile(`\|\|(.+?)\|\|`)
 	markRE       = regexp.MustCompile(`==([^=]+?)==`)
@@ -529,7 +528,6 @@ func ExtendedInlineHTML(s string) string {
 	s = supRE.ReplaceAllString(s, "<sup>$1</sup>")
 	return s
 }
-
 
 func isSafeURL(u string) bool {
 	u = strings.ToLower(u)
@@ -971,7 +969,6 @@ func isRTLRune(r rune) bool {
 
 // Compile-time check that stdlib html is available if needed elsewhere.
 var _ = html.EscapeString
-
 
 // Image embeds an image in a Rich Message. src must be https:// or tg://photo?id=FILE_ID.
 func Image(src, alt string) string {

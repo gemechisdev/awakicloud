@@ -72,8 +72,8 @@ type TaskData struct {
 
 type Task struct {
 	TaskData
-	entryID cron.EntryID
-	timer   *time.Timer // one-shot
+	entryID           cron.EntryID
+	timer             *time.Timer // one-shot
 	running, retrying atomic.Bool
 }
 

@@ -7,9 +7,9 @@ import (
 
 	"github.com/gemechischala/awaki/internal/accounts"
 	"github.com/gemechischala/awaki/internal/channel"
-	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/gemechischala/awaki/internal/filemgr"
 	"github.com/gemechischala/awaki/internal/providers"
+	"github.com/gemechischala/awaki/internal/uikit"
 	"github.com/rs/zerolog/log"
 )
 

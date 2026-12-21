@@ -80,6 +80,8 @@ func (a *Adapter) Call(
 	tools []types.ToolDef,
 	maxTokens int,
 ) (*types.Response, error) {
+	// Repair dangling tool calls / empty tool outputs before serialization.
+	messages = types.NormalizeToolHistory(messages)
 	reasoning := isReasoningModel(model)
 	start := time.Now()
 
@@ -90,7 +92,7 @@ func (a *Adapter) Call(
 			return rawResp, nil
 		}
 		// Fall through to SDK only if raw failed for a non-validation reason.
-		if isMessagesRequiredError(rawErr) || isBadRequestError(rawErr) {
+		if types.IsRequestTooLarge(rawErr) || isMessagesRequiredError(rawErr) || isBadRequestError(rawErr) {
 			return nil, fmt.Errorf("openai call (%s, elapsed %s): %w", model, time.Since(start), rawErr)
 		}
 		// try SDK as last resort
@@ -202,25 +204,9 @@ func (a *Adapter) callRawChatCompletions(
 		msgs = []chatCompletionMessage{{Role: "user", Content: "Hello"}}
 	}
 
-	resp, err := a.postChatCompletions(ctx, model, msgs, tools, maxTokens, reasoning)
-	if err == nil {
-		return resp, nil
-	}
-	// Some OpenAI-compatible gateways reject long tool transcripts with a
-	// misleading "'messages' is required and must be a list" error. Retry once
-	// with tools flattened into plain user/assistant text and no tools param.
-	if isMessagesRequiredError(err) || isBadRequestError(err) {
-		flat := messagesToFlatMessages(systemPrompt, messages)
-		if len(flat) == 0 {
-			flat = []chatCompletionMessage{{Role: "user", Content: "Hello"}}
-		}
-		flatResp, flatErr := a.postChatCompletions(ctx, model, flat, nil, maxTokens, reasoning)
-		if flatErr == nil {
-			return flatResp, nil
-		}
-		return nil, fmt.Errorf("%v; flat-retry: %v", err, flatErr)
-	}
-	return nil, err
+	// No "flatten tools into text" retry: the model imitates that text instead of
+	// calling tools, so the run ends silently. Surface the real error.
+	return a.postChatCompletions(ctx, model, msgs, tools, maxTokens, reasoning)
 }
 
 func (a *Adapter) postChatCompletions(
@@ -291,79 +277,6 @@ func (a *Adapter) postChatCompletions(
 	return parseChatCompletionJSON(data)
 }
 
-// messagesToFlatMessages collapses tool_use / tool_result into plain text turns.
-// Used as a compatibility fallback for gateways that choke on role=tool histories.
-func messagesToFlatMessages(system string, msgs []types.Message) []chatCompletionMessage {
-	out := make([]chatCompletionMessage, 0, len(msgs)+1)
-	hasUser := false
-	if system != "" {
-		out = append(out, chatCompletionMessage{Role: "system", Content: system})
-	}
-	for _, msg := range msgs {
-		role := strings.ToLower(strings.TrimSpace(string(msg.Role)))
-		var text strings.Builder
-		for _, b := range msg.Content {
-			typ := b.Type
-			if typ == "" {
-				typ = "text"
-			}
-			switch typ {
-			case "text":
-				if b.Text != "" {
-					text.WriteString(b.Text)
-				}
-			case "tool_use":
-				if b.ToolName == "" && b.ToolUseID == "" {
-					continue
-				}
-				text.WriteString("\n[tool_call ")
-				text.WriteString(b.ToolName)
-				text.WriteString(" ")
-				text.WriteString(string(b.ToolInput))
-				text.WriteString("]")
-			case "tool_result":
-				if b.ToolUseID == "" {
-					continue
-				}
-				// Represent tool output as a user turn so the model still sees it.
-				outText := b.ToolOutput
-				if outText == "" {
-					outText = "(empty tool result)"
-				}
-				if text.Len() > 0 {
-					r := role
-					if r != "assistant" {
-						r = "user"
-						hasUser = true
-					}
-					out = append(out, chatCompletionMessage{Role: r, Content: text.String()})
-					text.Reset()
-				}
-				out = append(out, chatCompletionMessage{
-					Role:    "user",
-					Content: "[tool_result " + b.ToolUseID + "] " + outText,
-				})
-				hasUser = true
-			}
-		}
-		if text.Len() == 0 {
-			continue
-		}
-		r := role
-		if r != "assistant" && r != "user" {
-			r = "user"
-		}
-		if r == "user" {
-			hasUser = true
-		}
-		out = append(out, chatCompletionMessage{Role: r, Content: text.String()})
-	}
-	if !hasUser {
-		out = append(out, chatCompletionMessage{Role: "user", Content: "Hello"})
-	}
-	return out
-}
-
 func summarizeMessages(msgs []chatCompletionMessage) string {
 	parts := make([]string, 0, len(msgs))
 	for i, m := range msgs {
@@ -427,7 +340,7 @@ func messagesToRawMessages(supportsVision, reasoning bool, system string, msgs [
 						hasImage = true
 						dataURL := fmt.Sprintf("data:%s;base64,%s", b.MimeType, b.ImageData)
 						parts = append(parts, map[string]any{
-							"type": "image_url",
+							"type":      "image_url",
 							"image_url": map[string]any{"url": dataURL},
 						})
 					} else {
@@ -440,10 +353,9 @@ func messagesToRawMessages(supportsVision, reasoning bool, system string, msgs [
 					if b.ToolUseID == "" {
 						continue // omit empty tool turns
 					}
-					outText := b.ToolOutput
-					if outText == "" {
-						outText = "(empty tool result)"
-					}
+					// A tool message must answer a real call; orphans have already
+					// been converted to text notes by NormalizeToolHistory.
+					outText := types.EnsureNonEmptyToolOutput(b.ToolOutput)
 					toolResults = append(toolResults, chatCompletionMessage{
 						Role:       "tool",
 						ToolCallID: b.ToolUseID,
@@ -479,10 +391,7 @@ func messagesToRawMessages(supportsVision, reasoning bool, system string, msgs [
 					if b.ToolName == "" && b.ToolUseID == "" {
 						continue
 					}
-					args := string(b.ToolInput)
-					if args == "" {
-						args = "{}"
-					}
+					args := types.SanitizeToolArguments(b.ToolInput)
 					toolCalls = append(toolCalls, map[string]any{
 						"id":   b.ToolUseID,
 						"type": "function",
@@ -626,7 +535,7 @@ func messagesToOpenAI(supportsVision, reasoning bool, system string, msgs []type
 						textOnly += placeholder + "\n"
 					}
 				case "tool_result":
-					toolResults = append(toolResults, openai.ToolMessage(b.ToolOutput, b.ToolUseID))
+					toolResults = append(toolResults, openai.ToolMessage(types.EnsureNonEmptyToolOutput(b.ToolOutput), b.ToolUseID))
 				}
 			}
 
@@ -657,7 +566,7 @@ func messagesToOpenAI(supportsVision, reasoning bool, system string, msgs []type
 						ID: b.ToolUseID,
 						Function: openai.ChatCompletionMessageToolCallFunctionParam{
 							Name:      b.ToolName,
-							Arguments: string(b.ToolInput),
+							Arguments: types.SanitizeToolArguments(b.ToolInput),
 						},
 					})
 				}

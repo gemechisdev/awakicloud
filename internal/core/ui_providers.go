@@ -272,7 +272,7 @@ func (e *Engine) uiEditProviderField(ctx context.Context, msg channel.Message, i
 	e.ui.set(wizKey(msg), &uiWizard{Kind: "edit_provider", Step: field, ProviderID: id, Field: field, Draft: map[string]string{}})
 	prompt := map[string]string{
 		"name": "Send the new provider name.", "base_url": "Send the new base URL.",
-		"api_key": "Send the new API key (stored securely, never logged in full).",
+		"api_key":    "Send the new API key (stored securely, never logged in full).",
 		"rate_limit": "Send the request limit, e.g. 1/min, 10/min or 60/min, 1000/day.\nUnits: sec, min, hour, day, month. Send off for unlimited.",
 	}[field]
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{

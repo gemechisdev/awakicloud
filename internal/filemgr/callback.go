@@ -38,21 +38,21 @@ const (
 	KindUndo    = "undo"    // files:undo:<seq>   revert an edit
 	KindRename  = "ren"     // files:ren:<id>     prompt: rename <id>
 	// Git (multi-remote; arg = remote index or page, see git.go)
-	KindGit       = "git"   // files:git:<id>            repo dashboard
-	KindGitStatus = "gstat" // files:gstat:<id>          detailed status
-	KindGitBranch = "gbr"   // files:gbr:<id>            branch list screen
-	KindGitCheckout = "gco" // files:gco:<id>:<branchIdx> checkout by index
-	KindGitBranchPrompt = "gbrp" // files:gbrp:<id>     wizard: new/switch branch
-	KindGitLog    = "glog"  // files:glog:<id>:<page>    recent commits (paged)
-	KindGitRemote = "grmt"  // files:grmt:<id>           remotes overview
-	KindGitPull   = "gpull" // files:gpull:<id>:<remoteIdx>
-	KindGitPush   = "gpush" // files:gpush:<id>:<remoteIdx>
-	KindGitFetch  = "gftc"  // files:gftc:<id>:<remoteIdx>
-	KindGitStage  = "gadd"  // files:gadd:<id>           stage all changes
-	KindGitCommit = "gcmt"  // files:gcmt:<id>           prompt: commit staged
-	KindGitAICommit = "gaic" // files:gaic:<id>          AI-assisted commit (inject log+diff to agent)
-	KindGitDiff   = "gdiff" // files:gdiff:<id>          diff stat
-	maxCbNumber   = 1<<31 - 1
+	KindGit             = "git"   // files:git:<id>            repo dashboard
+	KindGitStatus       = "gstat" // files:gstat:<id>          detailed status
+	KindGitBranch       = "gbr"   // files:gbr:<id>            branch list screen
+	KindGitCheckout     = "gco"   // files:gco:<id>:<branchIdx> checkout by index
+	KindGitBranchPrompt = "gbrp"  // files:gbrp:<id>     wizard: new/switch branch
+	KindGitLog          = "glog"  // files:glog:<id>:<page>    recent commits (paged)
+	KindGitRemote       = "grmt"  // files:grmt:<id>           remotes overview
+	KindGitPull         = "gpull" // files:gpull:<id>:<remoteIdx>
+	KindGitPush         = "gpush" // files:gpush:<id>:<remoteIdx>
+	KindGitFetch        = "gftc"  // files:gftc:<id>:<remoteIdx>
+	KindGitStage        = "gadd"  // files:gadd:<id>           stage all changes
+	KindGitCommit       = "gcmt"  // files:gcmt:<id>           prompt: commit staged
+	KindGitAICommit     = "gaic"  // files:gaic:<id>          AI-assisted commit (inject log+diff to agent)
+	KindGitDiff         = "gdiff" // files:gdiff:<id>          diff stat
+	maxCbNumber         = 1<<31 - 1
 )
 
 // Action is a parsed `files:*` callback.

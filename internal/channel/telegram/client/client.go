@@ -61,7 +61,9 @@ func (c *Client) SendLargeDocument(ctx context.Context, chatID int64, filename s
 }
 
 func New(token string, handler UpdateHandler) (*Client, error) {
-	httpClient := &http.Client{Timeout: pollTimeout}
+	// The library long-polls for pollTimeout-1s, so the HTTP timeout needs real
+	// headroom or ordinary network delay is logged as a getUpdates error.
+	httpClient := &http.Client{Timeout: pollTimeout + 20*time.Second}
 	b, err := bot.New(token,
 		bot.WithHTTPClient(pollTimeout, httpClient),
 		// Default is 1 worker: one slow handler would block every later update,

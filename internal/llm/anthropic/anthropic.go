@@ -72,6 +72,8 @@ func (a *Adapter) Call(
 	tools []types.ToolDef,
 	maxTokens int,
 ) (*types.Response, error) {
+	// Repair dangling tool_use / tool_result pairing before serialization.
+	messages = types.NormalizeToolHistory(messages)
 	start := time.Now()
 
 	// Custom / proxy endpoints: raw JSON first.
@@ -80,7 +82,7 @@ func (a *Adapter) Call(
 		if rawErr == nil {
 			return rawResp, nil
 		}
-		if isBadRequestError(rawErr) {
+		if types.IsRequestTooLarge(rawErr) || isBadRequestError(rawErr) {
 			return nil, fmt.Errorf("anthropic call (%s, elapsed %s): %w", model, time.Since(start), rawErr)
 		}
 		// Last resort: SDK
@@ -273,33 +275,17 @@ func messagesToRawMaps(msgs []types.Message) []map[string]any {
 				if b.ToolName == "" && b.ToolUseID == "" {
 					continue
 				}
-				var input any = map[string]any{}
-				if len(b.ToolInput) > 0 {
-					var obj any
-					if json.Unmarshal(b.ToolInput, &obj) == nil {
-						input = obj
-					} else {
-						input = string(b.ToolInput)
-					}
-				}
 				blocks = append(blocks, map[string]any{
 					"type":  "tool_use",
 					"id":    b.ToolUseID,
 					"name":  b.ToolName,
-					"input": input,
+					"input": toolInputValue(b.ToolInput),
 				})
 			case "tool_result":
 				if b.ToolUseID == "" {
 					continue
 				}
-				outText := b.ToolOutput
-				if outText == "" {
-					if b.ToolIsErr {
-						outText = "(tool error with empty output)"
-					} else {
-						outText = "(empty tool result)"
-					}
-				}
+				outText := types.EnsureNonEmptyToolOutput(b.ToolOutput)
 				blocks = append(blocks, map[string]any{
 					"type":        "tool_result",
 					"tool_use_id": b.ToolUseID,
@@ -340,6 +326,21 @@ func messagesToRawMaps(msgs []types.Message) []map[string]any {
 		})
 	}
 	return out
+}
+
+// toolInputValue decodes a tool_use argument payload into a JSON value the
+// Anthropic API accepts (an object, or the raw string when it is not valid
+// JSON). NormalizeToolHistory has already repaired empty/malformed args to
+// "{}", so this is belt-and-braces for direct callers.
+func toolInputValue(raw json.RawMessage) any {
+	if len(raw) == 0 {
+		return map[string]any{}
+	}
+	var obj any
+	if json.Unmarshal(raw, &obj) == nil {
+		return obj
+	}
+	return string(raw)
 }
 
 func parseAnthropicJSON(body []byte) (*types.Response, error) {
@@ -426,26 +427,10 @@ func messagesToAnthropic(msgs []types.Message) []anthropic.MessageParam {
 					continue
 				}
 				// Prefer a decoded object so the API sees a JSON object, not a string.
-				var input any = map[string]any{}
-				if len(b.ToolInput) > 0 {
-					var obj any
-					if json.Unmarshal(b.ToolInput, &obj) == nil {
-						input = obj
-					} else {
-						input = b.ToolInput
-					}
-				}
-				blocks = append(blocks, anthropic.NewToolUseBlock(b.ToolUseID, input, b.ToolName))
+				blocks = append(blocks, anthropic.NewToolUseBlock(b.ToolUseID, toolInputValue(b.ToolInput), b.ToolName))
 			case "tool_result":
 				// Anthropic requires non-empty tool_result content.
-				outText := b.ToolOutput
-				if outText == "" {
-					if b.ToolIsErr {
-						outText = "(tool error with empty output)"
-					} else {
-						outText = "(empty tool result)"
-					}
-				}
+				outText := types.EnsureNonEmptyToolOutput(b.ToolOutput)
 				blocks = append(blocks, anthropic.ContentBlockParamUnion{
 					OfToolResult: &anthropic.ToolResultBlockParam{
 						ToolUseID: b.ToolUseID,

@@ -427,7 +427,7 @@ func buildEngine(ctx context.Context, cfg *config.Config, ch channel.Channel) (*
 	}
 	reloadMCPTools := func() {
 		reg.UnregisterPrefix("mcp__")
-		for _, t := range mcp.BridgeTools(mcpMgr) {
+		for _, t := range mcp.BridgeToolsWithinBudget(mcpMgr) {
 			reg.Register(t)
 		}
 		// Keep management tools registered

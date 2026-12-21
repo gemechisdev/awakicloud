@@ -8,8 +8,8 @@ import (
 	"github.com/yuin/goldmark/ast"
 	"github.com/yuin/goldmark/extension"
 	east "github.com/yuin/goldmark/extension/ast"
-	mdtext "github.com/yuin/goldmark/text"
 	htmlrender "github.com/yuin/goldmark/renderer/html"
+	mdtext "github.com/yuin/goldmark/text"
 
 	"github.com/gemechischala/awaki/internal/channel/telegram/rich"
 )
@@ -45,11 +45,11 @@ type listState struct {
 }
 
 type htmlWriter struct {
-	html      strings.Builder
-	plain     strings.Builder
-	limit     int
-	chunks    []FormattedChunk
-	tagStack  []tagEntry
+	html        strings.Builder
+	plain       strings.Builder
+	limit       int
+	chunks      []FormattedChunk
+	tagStack    []tagEntry
 	listStack   []listState
 	nativeTable bool // emit <table> for rich messages instead of bullets
 }
@@ -325,7 +325,6 @@ func (w *htmlWriter) walkNode(n ast.Node, source []byte) {
 			}
 		}
 
-
 	case *ast.Text:
 		w.writeInline(string(node.Segment.Value(source)))
 		if node.SoftLineBreak() || node.HardLineBreak() {
@@ -504,8 +503,6 @@ func (w *htmlWriter) renderTableAsBullets(table ast.Node, source []byte) {
 		}
 	}
 }
-
-
 
 // FormatRichHTML converts markdown into a single Telegram Rich HTML document.
 // Unlike FormatHTMLChunks (classic HTML, tables → bullets), this emits native
