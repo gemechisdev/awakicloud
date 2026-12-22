@@ -258,7 +258,7 @@ func SkillTools(st store.Store) []types.Tool {
 			Name:  "skill_bundle",
 			Label: "Bundling skills",
 			Description: "Merge installed skills into one router skill so the prompt lists one entry instead of many. " +
-				"name+skills: create or extend a bundle. name+description only: rewrite a bundle's description. " +
+				"name+skills: create or extend a bundle; skills may be standalone skills, whole bundles (merged in) or a skill inside another bundle. Bundles are named <topic>-skill and described automatically, so omit description unless the owner gives one. name+description only: rewrite a bundle's description. " +
 				"auto=true: preview groups by shared name prefix; auto=true with apply=true performs them. " +
 				"unbundle=true with name: split a bundle again. Ask the owner before regrouping.",
 			Parameters: map[string]any{

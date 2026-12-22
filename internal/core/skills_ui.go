@@ -38,7 +38,7 @@ const skillsUsage = "Usage:\n" +
 	"/skills add <url-or-repo> [--skill name] — install from a URL\n" +
 	"/skills add <src> --split — keep a multi-skill source as separate skills\n" +
 	"/skills bundle auto [apply] — group skills by name prefix\n" +
-	"/skills bundle <name> <skill> <skill>… — group chosen skills\n" +
+	"/skills bundle <name> <skill|bundle>… — merge skills and bundles\n" +
 	"/skills unbundle <name>\n" +
 	"/skills remove <name> — a skill or one bundled skill\n\n" +
 	"Sources:\n" +
@@ -212,7 +212,11 @@ func (e *Engine) cmdSkillsList(ctx context.Context, msg channel.Message, page in
 	}
 	for i, s := range list[start:end] {
 		desc := truncRunes(oneLine(s.Description), 70)
-		fmt.Fprintf(&b, "\n%d. **%s** · %s", start+i+1, keep(truncRunes(s.Name, 40)), s.LevelLabel())
+		label := s.LevelLabel()
+		if got, ok, _ := mgr.Get(s.Name); ok && len(got.Children) > 0 {
+			label = "📦 " + plural(len(got.Children), "skill", "skills")
+		}
+		fmt.Fprintf(&b, "\n%d. **%s** · %s", start+i+1, keep(truncRunes(s.Name, 40)), label)
 		if desc != "" {
 			fmt.Fprintf(&b, "\n   %s", keep(desc))
 		}
@@ -229,6 +233,12 @@ func (e *Engine) cmdSkillsList(ctx context.Context, msg channel.Message, page in
 		{Text: "🏪 Marketplace", CallbackData: "ui:skillmarket"},
 		{Text: "🔎 Search", CallbackData: cb("lq", "skills")},
 	})
+	if len(all) > 0 {
+		t.add("", []channel.Button{
+			{Text: "🧩 Bundle / merge", CallbackData: cb("skbnew")},
+			{Text: "⚡ Auto group", CallbackData: cb("skbauto")},
+		})
+	}
 	if st.Query != "" {
 		t.add("", []channel.Button{{Text: "✖ Clear search", CallbackData: cb("lqx", "skills")}})
 	}
@@ -265,9 +275,20 @@ func (e *Engine) cmdSkillDetail(ctx context.Context, msg channel.Message, name s
 	}
 	rows := [][]channel.Button{
 		{{Text: "📄 View SKILL.md", CallbackData: "ui:skillview:" + sk.Name}},
-		{{Text: "🗑 Remove", CallbackData: "ui:skillrem:" + sk.Name}},
-		{{Text: "⬅ Skills", CallbackData: "ui:skills"}},
 	}
+	if len(sk.Children) > 0 {
+		rows = append(rows,
+			[]channel.Button{{Text: "➕ Add / merge", CallbackData: cb("skbinto", sk.Name)}, {Text: "➖ Take out", CallbackData: cb("skbout", sk.Name, "0")}},
+			[]channel.Button{{Text: "✨ AI description", CallbackData: cb("skbai", sk.Name)}, {Text: "✏️ Edit description", CallbackData: cb("skbedit", sk.Name)}},
+			[]channel.Button{{Text: "📤 Unbundle", CallbackData: cb("skbun", sk.Name)}},
+		)
+	} else {
+		rows = append(rows, []channel.Button{{Text: "🧩 Bundle with…", CallbackData: cb("skbwith", sk.Name)}})
+	}
+	rows = append(rows,
+		[]channel.Button{{Text: "🗑 Remove", CallbackData: cb("skillrem", sk.Name)}},
+		[]channel.Button{{Text: "⬅ Skills", CallbackData: "ui:skills"}},
+	)
 	e.deliverKeyboard(ctx, msg, channel.KeyboardMessage{Text: b.String(), Rows: rows})
 }
 

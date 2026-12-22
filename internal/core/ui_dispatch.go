@@ -84,6 +84,9 @@ func (e *Engine) handleUICallback(ctx context.Context, msg channel.Message) bool
 		if w.Kind == "import" && w.Step == "wait_file" && len(msg.Attachments) > 0 {
 			return e.tryImportAttachment(ctx, msg)
 		}
+		if isSkillWizard(w.Kind) {
+			return e.wizardSkillBundle(ctx, msg, w, text)
+		}
 		return e.handleWizardInput(ctx, msg, w, text)
 	}
 
@@ -111,6 +114,17 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 	if w := e.ui.get(wizKey(msg)); w != nil && (w.Kind == "page_jump" || w.Kind == "list_search") &&
 		parts[1] != "pj" && parts[1] != "lq" {
 		e.ui.clear(wizKey(msg))
+	}
+	// Leaving the bundle screens drops the selection, so later chat text is
+	// not swallowed by a forgotten prompt.
+	if w := e.ui.get(wizKey(msg)); w != nil && isSkillWizard(w.Kind) && !strings.HasPrefix(parts[1], "skb") && parts[1] != "noop" {
+		e.ui.clear(wizKey(msg))
+	}
+	if strings.HasPrefix(parts[1], "skb") {
+		if !e.requireAdmin(ctx, msg) {
+			e.routeSkillBundle(ctx, msg, parts)
+		}
+		return true
 	}
 	switch parts[1] {
 	case "home":
@@ -321,11 +335,15 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 		if e.requireAdmin(ctx, msg) {
 			return true
 		}
-		if len(parts) >= 3 && e.store != nil {
-			name := strings.Join(parts[2:], ":")
-			_ = e.store.DeleteSkill(name)
-			_ = msg.Reply.SendText(ctx, "Removed skill: "+name)
-			e.cmdSkillsList(ctx, msg, 0)
+		if len(parts) >= 3 {
+			e.uiSkillRemove(ctx, msg, strings.Join(parts[2:], ":"), false)
+		}
+	case "skillremy":
+		if e.requireAdmin(ctx, msg) {
+			return true
+		}
+		if len(parts) >= 3 {
+			e.uiSkillRemove(ctx, msg, strings.Join(parts[2:], ":"), true)
 		}
 	case "mcpconn":
 		if len(parts) >= 3 && e.mcp != nil {

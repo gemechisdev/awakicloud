@@ -1,6 +1,7 @@
 package skills
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,7 +54,7 @@ func TestMultiSkillSourceBecomesOneBundle(t *testing.T) {
 		t.Fatal(err)
 	}
 	list, _ := st.LoadSkills()
-	if len(got) != 1 || len(list) != 1 || list[0].Name != "founder" {
+	if len(got) != 1 || len(list) != 1 || list[0].Name != "founder-skill" {
 		t.Fatalf("got %+v list %+v", got, list)
 	}
 	if !strings.Contains(list[0].Description, "cfo, ops, plan") {
@@ -82,7 +83,7 @@ func TestMultiSkillSourceBecomesOneBundle(t *testing.T) {
 	if err := os.RemoveAll(m.Dir()); err != nil {
 		t.Fatal(err)
 	}
-	sk, ok, _ := m.Get("founder")
+	sk, ok, _ := m.Get("founder-skill")
 	if !ok || len(sk.Children) != 2 {
 		t.Fatalf("%+v", sk)
 	}
@@ -121,7 +122,7 @@ func TestSplitThenReinstallAbsorbsAndAutoBundle(t *testing.T) {
 	if _, err := m.AutoBundleReport(true); err != nil {
 		t.Fatal(err)
 	}
-	if list, _ := st.LoadSkills(); len(list) != 1 || list[0].Name != "founder" {
+	if list, _ := st.LoadSkills(); len(list) != 1 || list[0].Name != "founder-skill" {
 		t.Fatalf("%+v", list)
 	}
 }
@@ -134,5 +135,69 @@ func TestBrokenStoredDescriptionIsRepaired(t *testing.T) {
 	list, _ := st.LoadSkills()
 	if len(list) != 1 || list[0].Description != "Helps with old things." {
 		t.Fatalf("%+v", list)
+	}
+}
+
+func TestMergeBundlesAIDescriptionAndReinstall(t *testing.T) {
+	calls := 0
+	SetDescriber(func(_ context.Context, _, prompt string) (string, error) {
+		calls++
+		return "\"AI written description of the pack\"", nil
+	})
+	defer SetDescriber(nil)
+	m, st := newManager(t)
+	a, b := t.TempDir(), t.TempDir()
+	for _, n := range []string{"founder-cfo", "founder-plan"} {
+		writeSkill(t, a, n)
+	}
+	for _, n := range []string{"sales-crm", "sales-pitch"} {
+		writeSkill(t, b, n)
+	}
+	for _, src := range []string{a, b} {
+		if _, err := m.InstallLocal(src, InstallOptions{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	list, _ := st.LoadSkills()
+	if len(list) != 2 || list[0].Name != "founder-skill" || list[0].Description != "AI written description of the pack" {
+		t.Fatalf("%+v", list)
+	}
+	sk, err := m.Bundle("founder", []string{"sales-skill"}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = st.LoadSkills(); len(list) != 1 || sk.Name != "founder-skill" || len(sk.Children) != 4 {
+		t.Fatalf("%+v %+v", list, sk)
+	}
+	// Reinstalling the absorbed source updates the merged bundle.
+	before := calls
+	if _, err := m.InstallLocal(b, InstallOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	if list, _ = st.LoadSkills(); len(list) != 1 {
+		t.Fatalf("duplicate: %+v", list)
+	}
+	if calls != before {
+		t.Fatal("model asked again although nothing changed")
+	}
+	// A skill inside one bundle can move to a new one.
+	if _, err := m.Bundle("money", []string{"founder-cfo"}, ""); err != nil {
+		t.Fatal(err)
+	}
+	from, _, _ := m.Get("founder-skill")
+	to, ok, _ := m.Get("money-skill")
+	if !ok || len(from.Children) != 3 || len(to.Children) != 1 {
+		t.Fatal(from.Children, to.Children)
+	}
+	if _, err := m.Bundle("money", []string{"missing"}, ""); err == nil {
+		t.Fatal("expected error")
+	}
+}
+
+func TestBundleName(t *testing.T) {
+	for in, want := range map[string]string{"better": "better-skill", "Founder-Skill": "founder-skill", "document-skills": "document-skill", "x-pack": "x-skill", "skills": "bundle-skill"} {
+		if got := BundleName(in); got != want {
+			t.Errorf("%s: %s != %s", in, got, want)
+		}
 	}
 }

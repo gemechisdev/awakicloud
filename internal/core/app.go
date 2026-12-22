@@ -21,6 +21,7 @@ import (
 	"github.com/gemechischala/awaki/internal/project"
 	"github.com/gemechischala/awaki/internal/providers"
 	"github.com/gemechischala/awaki/internal/scheduler"
+	skillpkg "github.com/gemechischala/awaki/internal/skills"
 	"github.com/gemechischala/awaki/internal/sshcreds"
 	"github.com/gemechischala/awaki/internal/store"
 	"github.com/gemechischala/awaki/internal/tasks"
@@ -133,6 +134,13 @@ func New(p Params) *Engine {
 		rebuildAgentFor:     p.RebuildAgentFor,
 		projectSyncInterval: p.ProjectSyncInterval,
 		healthSnapshot:      p.HealthSnapshot,
+	}
+
+	// Bundled skills get their description from the active model.
+	if eng.chats != nil {
+		skillpkg.SetDescriber(func(ctx context.Context, system, prompt string) (string, error) {
+			return eng.chats.Complete(ctx, system, prompt, 600)
+		})
 	}
 
 	// Wire dirty tracking: when file tools modify files inside an active

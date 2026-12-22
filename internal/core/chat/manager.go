@@ -38,6 +38,21 @@ func NewManager(st store.Store, client llm.LLM) *Manager {
 
 func (m *Manager) SetLLM(client llm.LLM) { m.llm = client }
 
+// Complete runs a one-off, tool-free prompt on the active model.
+func (m *Manager) Complete(ctx context.Context, system, prompt string, maxTokens int) (string, error) {
+	client := m.llm
+	if client == nil {
+		return "", fmt.Errorf("no model configured")
+	}
+	resp, err := client.Call(ctx, []types.Message{
+		types.NewUserMessage(types.TextBlock(prompt)),
+	}, llm.CallOptions{System: system, NoTools: true, Stateless: true, MaxTokens: maxTokens})
+	if err != nil {
+		return "", err
+	}
+	return types.ExtractText(resp.Content), nil
+}
+
 // Resolve returns the active chat, creating one if needed, with messages loaded.
 func (m *Manager) Resolve() (*store.Chat, error) {
 	ch, err := m.loadOrCreateActiveChat()
