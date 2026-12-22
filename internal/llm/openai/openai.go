@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"github.com/rs/zerolog/log"
 	"io"
 	"net/http"
 	"strings"
@@ -271,8 +272,12 @@ func (a *Adapter) postChatCompletions(
 	defer resp.Body.Close()
 	data, _ := io.ReadAll(resp.Body)
 	if resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("raw chat completions POST %s: status %d: %s; %s; body_bytes=%d",
-			url, resp.StatusCode, truncateStr(string(data), 300), summarizeMessages(msgs), len(raw))
+		// The per-message dump is for the log only: in the error it ran to
+		// thousands of characters in chat, and its indexes ("429:tool")
+		// confused status-code matching.
+		log.Debug().Str("shape", summarizeMessages(msgs)).Msg("openai: request rejected")
+		return nil, fmt.Errorf("raw chat completions POST %s: status %d: %s (%d messages, %d KB sent)",
+			url, resp.StatusCode, truncateStr(string(data), 300), len(msgs), len(raw)/1024)
 	}
 	return parseChatCompletionJSON(data)
 }

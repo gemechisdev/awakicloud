@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/gemechischala/awaki/internal/llm"
 	"github.com/google/uuid"
@@ -26,6 +27,10 @@ type Store struct {
 	cfg   ConfigFile
 	cloud Cloud
 	rev   atomic.Uint64 // bumped on every persisted change
+
+	healthMu    sync.Mutex
+	health      map[string]Health // by model record id, see health.go
+	healthSaved time.Time
 }
 
 // Revision changes whenever providers/models are modified. Callers use it to

@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/gemechischala/awaki/internal/channel"
 	"github.com/gemechischala/awaki/internal/transport"
 	"github.com/gemechischala/awaki/internal/utils"
 	"github.com/go-telegram/bot/models"
@@ -184,19 +185,51 @@ func (r *replier) sendWithContinue(ctx context.Context, text string) error {
 	if text == "" {
 		return r.sendContinueHint(ctx)
 	}
-	keyboard := [][]models.InlineKeyboardButton{{
-		{Text: "▶️ Continue", CallbackData: continueCallback},
-	}}
-	// Prefer plain send with keyboard so the button is always attached.
-	_, err := r.ch.client.SendMessageWithKeyboard(ctx, r.chatID, text, "", keyboard)
-	if err != nil {
-		log.Warn().Err(err).Msg("telegram: sendWithContinue failed, falling back to text")
-		return r.SendText(ctx, text)
+	// Short: one classic message with an inline keyboard.
+	if len([]rune(text)) <= classicContinueLimit {
+		keyboard := [][]models.InlineKeyboardButton{{
+			{Text: continueLabel, CallbackData: continueCallback},
+		}}
+		_, err := r.ch.client.SendMessageWithKeyboard(ctx, r.chatID, text, "", keyboard)
+		if err == nil {
+			r.firstReply = false
+			return nil
+		}
+		log.Warn().Err(err).Msg("telegram: classic Continue message failed, trying rich")
 	}
-	if r.replyToID != 0 && r.firstReply {
+	// Long: classic messages stop at 4096 characters, so use a rich screen
+	// with a rich button.
+	_, err := r.ch.SendRichScreen(ctx, continueScreen(r.chatID, text), 0)
+	if err == nil {
 		r.firstReply = false
+		return nil
 	}
-	return nil
+	// Last resort: the text in parts, then the button on its own.
+	log.Warn().Err(err).Msg("telegram: rich Continue message failed")
+	if sendErr := r.SendText(ctx, text); sendErr != nil {
+		log.Warn().Err(sendErr).Msg("telegram: sending error text failed")
+	}
+	return r.sendContinueHint(ctx)
+}
+
+const (
+	continueLabel        = "▶️ Continue"
+	classicContinueLimit = 3500  // under Telegram's 4096, with room for wide characters
+	richContinueLimit    = 12000 // leaves room for markup so the button is never cut off
+)
+
+// continueScreen shows long text verbatim with a Continue button under it.
+func continueScreen(chatID int64, text string) channel.KeyboardMessage {
+	if r := []rune(text); len(r) > richContinueLimit {
+		text = string(r[:richContinueLimit]) + "\n… (truncated)"
+		log.Warn().Int("chars", len(r)).Msg("telegram: long error truncated")
+	}
+	text = strings.ReplaceAll(text, "```", "ˋˋˋ")
+	return channel.KeyboardMessage{
+		ChatID: chatID,
+		Text:   "⚠️ **The run stopped**\n\n```\n" + text + "\n```",
+		Rows:   [][]channel.Button{{{Text: continueLabel, CallbackData: continueCallback}}},
+	}
 }
 
 // sendContinueHint posts a compact Continue control under a finished reply.

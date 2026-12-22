@@ -3,6 +3,7 @@ package llm
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	types "github.com/gemechischala/awaki/internal/domain"
@@ -118,6 +119,17 @@ func (c *Client) OutputPricePerM() float64 {
 }
 
 func (c *Client) Call(ctx context.Context, messages []Message, opts CallOptions) (*Response, error) {
+	sent := false
+	resp, err := c.call(ctx, messages, opts, &sent)
+	// A request skipped by the local rate limiter or stopped by the user never
+	// tested the model.
+	if sent && !errors.Is(ctx.Err(), context.Canceled) {
+		observe(c.provider, err)
+	}
+	return resp, err
+}
+
+func (c *Client) call(ctx context.Context, messages []Message, opts CallOptions, sent *bool) (*Response, error) {
 	sys := opts.System
 	if opts.SystemAppend != "" {
 		sys += "\n\n" + opts.SystemAppend
@@ -145,6 +157,7 @@ func (c *Client) Call(ctx context.Context, messages []Message, opts CallOptions)
 		if err := waitSlot(ctx, c.provider.RateKey, rates, opts.Optional); err != nil {
 			return nil, err
 		}
+		*sent = true
 		callCtx, cancel := c.callCtx(ctx)
 		defer cancel()
 		if ContinuationEnabled() && !opts.Stateless {

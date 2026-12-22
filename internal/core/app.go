@@ -16,6 +16,7 @@ import (
 	"github.com/gemechischala/awaki/internal/core/prompt"
 	types "github.com/gemechischala/awaki/internal/domain"
 	"github.com/gemechischala/awaki/internal/filemgr"
+	"github.com/gemechischala/awaki/internal/llm"
 	"github.com/gemechischala/awaki/internal/mcp"
 	"github.com/gemechischala/awaki/internal/permission"
 	"github.com/gemechischala/awaki/internal/project"
@@ -134,6 +135,13 @@ func New(p Params) *Engine {
 		rebuildAgentFor:     p.RebuildAgentFor,
 		projectSyncInterval: p.ProjectSyncInterval,
 		healthSnapshot:      p.HealthSnapshot,
+	}
+
+	// Remember which models answered, for the model lists.
+	if eng.providers != nil {
+		llm.SetObserver(func(p llm.Provider, err error) {
+			eng.providers.RecordHealth(p.ID, p.Model, err)
+		})
 	}
 
 	// Bundled skills get their description from the active model.

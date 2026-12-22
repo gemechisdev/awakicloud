@@ -410,7 +410,7 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 	case "mpick":
 		e.uiModelProviderPicker(ctx, msg, argPage(parts, 2))
 	case "mf": // toggle a capability filter on the models list
-		if len(parts) >= 3 && len(parts[2]) == 1 && strings.Contains("tvi", parts[2]) {
+		if len(parts) >= 3 && len(parts[2]) == 1 && strings.Contains("tvih", parts[2]) {
 			e.listUpdate(msg, "models", func(s *listState) {
 				if strings.Contains(s.Caps, parts[2]) {
 					s.Caps = strings.ReplaceAll(s.Caps, parts[2], "")
@@ -526,6 +526,13 @@ func (e *Engine) routeUI(ctx context.Context, msg channel.Message, data string) 
 	case "mdladd":
 		if len(parts) >= 3 {
 			e.uiStartAddModel(ctx, msg, parts[2])
+		}
+	case "mdltest":
+		if e.requireAdmin(ctx, msg) {
+			return true
+		}
+		if len(parts) >= 3 {
+			e.uiTestModel(ctx, msg, parts[2])
 		}
 	case "mdlsel":
 		if len(parts) >= 3 {

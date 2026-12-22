@@ -111,7 +111,7 @@ func (e *Engine) uiProvidersList(ctx context.Context, msg channel.Message, page 
 	if pages > 1 {
 		fmt.Fprintf(&b, " · page %d/%d", page+1, pages)
 	}
-	b.WriteString(" · ✅ = active")
+	b.WriteString(" · ✅ = active\n" + healthLegend)
 	if st.Query != "" {
 		fmt.Fprintf(&b, "\n🔎 «%s»", keep(st.Query))
 	}
@@ -175,6 +175,7 @@ func (e *Engine) uiProviderDetail(ctx context.Context, msg channel.Message, id s
 		limit = "unlimited"
 	}
 	b.WriteString("Rate limit: " + keep(limit) + "\n\n")
+	b.WriteString(healthLegend + "\n\n")
 	b.WriteString(fmt.Sprintf("Models (%d):", len(models)))
 
 	rows := [][]channel.Button{{
@@ -202,6 +203,7 @@ func (e *Engine) uiProviderDetail(ctx context.Context, msg channel.Message, id s
 				mark = " ✅"
 			}
 			fmt.Fprintf(&b, "\n%d. **%s**%s\n   %s", start+i+1, keep(truncRunes(m.DisplayName, 40)), mark, modelMeta(m, ""))
+			b.WriteString(e.healthLine(m))
 			ids = append(ids, "ui:mdl:"+m.ID)
 		}
 		rows = append(rows, numberRow(start+1, ids))
@@ -303,8 +305,10 @@ func (e *Engine) uiModelDetail(ctx context.Context, msg channel.Message, id stri
 	text := fmt.Sprintf("🤖 Model: %s%s%s\n\nWire ID: %s\nProvider: %s\nContext: %d\nTools: %v · Vision: %v · ImgGen: %v · Stream: %v",
 		keep(m.DisplayName), mark, imgGenMark, keep(m.ModelID), keep(p.Name), cw,
 		m.Capabilities.Tools, m.Capabilities.Images, m.Capabilities.ImageGeneration, m.Capabilities.Streaming)
+	text += "\n\n" + e.healthDetail(m)
 	rows := [][]channel.Button{
 		{{Text: "🟢 Use this model", CallbackData: "ui:mdlsel:" + id}},
+		{{Text: "🧪 Test now", CallbackData: "ui:mdltest:" + id}},
 		{{Text: "✏️ Display name", CallbackData: "ui:mdlf:" + id + ":display"}},
 		{{Text: "✏️ Model ID", CallbackData: "ui:mdlf:" + id + ":model_id"}},
 		{{Text: "✏️ Context length", CallbackData: "ui:mdlf:" + id + ":context"}},
@@ -386,6 +390,8 @@ func (e *Engine) uiAllModels(ctx context.Context, msg channel.Message, page int)
 			continue
 		case strings.Contains(st.Caps, "i") && !m.Capabilities.ImageGeneration:
 			continue
+		case strings.Contains(st.Caps, "h") && !e.isWorking(m):
+			continue
 		case !matchQuery(st.Query, m.DisplayName, m.ModelID, pnames[m.ProviderID]):
 			continue
 		}
@@ -410,7 +416,7 @@ func (e *Engine) uiAllModels(ctx context.Context, msg channel.Message, page int)
 		if st.Provider != "" {
 			f = append(f, "🔌 "+keep(pnames[st.Provider]))
 		}
-		for _, c := range []struct{ k, label string }{{"t", "🛠 tools"}, {"v", "👁 vision"}, {"i", "🖼 image-gen"}} {
+		for _, c := range []struct{ k, label string }{{"t", "🛠 tools"}, {"v", "👁 vision"}, {"i", "🖼 image-gen"}, {"h", "🟢 working"}} {
 			if strings.Contains(st.Caps, c.k) {
 				f = append(f, c.label)
 			}
@@ -431,6 +437,7 @@ func (e *Engine) uiAllModels(ctx context.Context, msg channel.Message, page int)
 			mark = " ✅"
 		}
 		fmt.Fprintf(&b, "\n%d. **%s**%s\n   %s", start+i+1, keep(truncRunes(m.DisplayName, 40)), mark, modelMeta(m, pnames[m.ProviderID]))
+		b.WriteString(e.healthLine(m))
 		ids = append(ids, "ui:mdl:"+m.ID)
 	}
 	if len(ids) > 0 {
@@ -453,6 +460,7 @@ func (e *Engine) uiAllModels(ctx context.Context, msg channel.Message, page int)
 		chip("🛠", strings.Contains(st.Caps, "t"), cb("mf", "t")),
 		chip("👁", strings.Contains(st.Caps, "v"), cb("mf", "v")),
 		chip("🖼", strings.Contains(st.Caps, "i"), cb("mf", "i")),
+		chip("🟢", strings.Contains(st.Caps, "h"), cb("mf", "h")),
 		{Text: "🔎", CallbackData: cb("lq", "models")},
 	})
 	var quick []channel.Button
