@@ -54,7 +54,7 @@ func SkillTools(st store.Store) []types.Tool {
 				if err != nil {
 					return types.ErrResult(err)
 				}
-				content, err := st.ReadSkill(name)
+				content, err := mgr.Read(name)
 				if err != nil {
 					return types.Result{Output: err.Error(), IsErr: true}
 				}
@@ -131,13 +131,9 @@ func SkillTools(st store.Store) []types.Tool {
 					return types.ErrResult(err)
 				}
 				args, _ := types.GetString(input, "args")
-				path, err := mgr.ScriptPath(name, script)
+				path, dir, err := mgr.ScriptContext(name, script)
 				if err != nil {
 					return types.Result{Output: err.Error(), IsErr: true}
-				}
-				sk, ok, _ := mgr.Get(name)
-				if !ok {
-					return types.Result{Output: "skill not found", IsErr: true}
 				}
 				ctx, cancel := context.WithTimeout(ctx, 3*time.Minute)
 				defer cancel()
@@ -153,8 +149,8 @@ func SkillTools(st store.Store) []types.Tool {
 					// try direct execution
 					cmd = exec.CommandContext(ctx, path, splitArgs(args)...)
 				}
-				cmd.Dir = sk.Dir
-				cmd.Env = append(os.Environ(), "SKILL_DIR="+sk.Dir)
+				cmd.Dir = dir
+				cmd.Env = append(os.Environ(), "SKILL_DIR="+dir, "CLAUDE_SKILL_DIR="+dir)
 				out, err := cmd.CombinedOutput()
 				text := string(out)
 				if len(text) > 50_000 {
@@ -206,12 +202,14 @@ func SkillTools(st store.Store) []types.Tool {
 			Description: "Install Agent Skill package(s) from a source into the skill library, including references/, assets/ and scripts/ " +
 				"(L2/L3). Sources: a local path (path/to/skill dir, folder of skills, .zip or .md), owner/repo, owner/repo@skill, owner/repo/path, https://github.com/owner/repo[/tree/ref/path], " +
 				"https://skills.sh/..., https://smithery.ai/skills/..., a site with /.well-known/skills, or a direct .zip/.md URL. " +
+				"A source with several skills is installed as ONE bundled skill to save tokens; pass split=true only if the owner asks for separate skills. " +
 				"ALWAYS use this to add skills from a repo/URL. NEVER copy files into the skills directory by hand (bash/write_file): " +
 				"that bypasses registration and DB sync, so the skill is not persisted and L2/L3 parts are not detected.",
 			Parameters: map[string]any{
 				"source": map[string]any{"type": "string", "description": "Local path, repo, URL or owner/repo@skill"},
 				"skill":  map[string]any{"type": "string", "description": "Optional: install only this skill from a multi-skill source"},
-				"all":    map[string]any{"type": "boolean", "description": "Allow installing more than 25 skills from one source"},
+				"all":    map[string]any{"type": "boolean", "description": "Ignore the bulk-install cap"},
+				"split":  map[string]any{"type": "boolean", "description": "Install skills separately instead of as one bundle"},
 			},
 			Required: []string{"source"},
 			Handler: func(ctx context.Context, input map[string]any) types.Result {
@@ -225,6 +223,9 @@ func SkillTools(st store.Store) []types.Tool {
 				}
 				if v, ok := input["all"].(bool); ok {
 					opts.All = v
+				}
+				if v, ok := input["split"].(bool); ok {
+					opts.Split = v
 				}
 				var list []store.Skill
 				if lp, ok := skillpkg.ResolveLocalSource(source); ok {
@@ -246,8 +247,70 @@ func SkillTools(st store.Store) []types.Tool {
 						return types.Result{Output: "install reported success but skill not registered: " + sk.Name, IsErr: true}
 					}
 					fmt.Fprintf(&b, "- %s [%s]\n", got.Name, got.LevelLabel())
+					if len(got.Children) > 0 {
+						fmt.Fprintf(&b, "  bundles: %s\n", strings.Join(got.Children, ", "))
+					}
 				}
 				return types.Result{Output: b.String()}
+			},
+		},
+		{
+			Name:  "skill_bundle",
+			Label: "Bundling skills",
+			Description: "Merge installed skills into one router skill so the prompt lists one entry instead of many. " +
+				"name+skills: create or extend a bundle. name+description only: rewrite a bundle's description. " +
+				"auto=true: preview groups by shared name prefix; auto=true with apply=true performs them. " +
+				"unbundle=true with name: split a bundle again. Ask the owner before regrouping.",
+			Parameters: map[string]any{
+				"name":        map[string]any{"type": "string", "description": "Bundle name, e.g. marketing"},
+				"skills":      map[string]any{"type": "array", "items": map[string]any{"type": "string"}, "description": "Installed skills to move into the bundle"},
+				"description": map[string]any{"type": "string", "description": "Short 'when to use' line with trigger words"},
+				"auto":        map[string]any{"type": "boolean"},
+				"apply":       map[string]any{"type": "boolean"},
+				"unbundle":    map[string]any{"type": "boolean"},
+			},
+			Handler: func(_ context.Context, input map[string]any) types.Result {
+				name, _ := input["name"].(string)
+				desc, _ := input["description"].(string)
+				auto, _ := input["auto"].(bool)
+				apply, _ := input["apply"].(bool)
+				unbundle, _ := input["unbundle"].(bool)
+				var names []string
+				if list, ok := input["skills"].([]any); ok {
+					for _, v := range list {
+						if s, ok := v.(string); ok && s != "" {
+							names = append(names, s)
+						}
+					}
+				}
+				fail := func(err error) types.Result { return types.Result{Output: err.Error(), IsErr: true} }
+				switch {
+				case auto:
+					out, err := mgr.AutoBundleReport(apply)
+					if err != nil {
+						return fail(err)
+					}
+					return types.Result{Output: out}
+				case unbundle:
+					list, err := mgr.Unbundle(name)
+					if err != nil {
+						return fail(err)
+					}
+					return types.Result{Output: fmt.Sprintf("unbundled %s into %d skills", name, len(list))}
+				case len(names) > 0:
+					sk, err := mgr.Bundle(name, names, desc)
+					if err != nil {
+						return fail(err)
+					}
+					return types.Result{Output: fmt.Sprintf("bundle %s: %s", sk.Name, strings.Join(sk.Children, ", "))}
+				case name != "" && desc != "":
+					sk, err := mgr.Describe(name, desc)
+					if err != nil {
+						return fail(err)
+					}
+					return types.Result{Output: "description updated: " + sk.Name}
+				}
+				return types.Result{Output: "give name+skills, name+description, unbundle+name, or auto", IsErr: true}
 			},
 		},
 		{
@@ -268,7 +331,7 @@ func SkillTools(st store.Store) []types.Tool {
 				if err != nil {
 					return types.ErrResult(err)
 				}
-				if err := st.UpdateSkill(name, content); err != nil {
+				if err := mgr.Update(name, content); err != nil {
 					return types.Result{Output: err.Error(), IsErr: true}
 				}
 				return types.Result{Output: "skill updated: " + name}
@@ -287,7 +350,7 @@ func SkillTools(st store.Store) []types.Tool {
 				if err != nil {
 					return types.ErrResult(err)
 				}
-				if err := st.DeleteSkill(name); err != nil {
+				if err := mgr.Remove(name); err != nil {
 					return types.Result{Output: err.Error(), IsErr: true}
 				}
 				return types.Result{Output: "skill deleted: " + name}

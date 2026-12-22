@@ -56,6 +56,9 @@ func (m *Manager) InstallLocal(path string, opts InstallOptions) ([]domain.Skill
 		return nil, fmt.Errorf("local skill path: %w", err)
 	}
 	if !st.IsDir() {
+		if strings.EqualFold(filepath.Ext(path), ".zip") {
+			return m.InstallZip(path, opts.Skill, opts)
+		}
 		return m.InstallPath(path, opts.Skill)
 	}
 
@@ -83,7 +86,7 @@ func (m *Manager) InstallLocal(path string, opts InstallOptions) ([]domain.Skill
 	if len(roots) == 0 {
 		return nil, fmt.Errorf("no SKILL.md found under %s", path)
 	}
-	if len(roots) > maxBulkInstall && !opts.All {
+	if len(roots) > installLimit(opts) && !opts.All {
 		return nil, fmt.Errorf("%d skills found under %s; pass all=true to install them all", len(roots), path)
 	}
 
@@ -93,17 +96,14 @@ func (m *Manager) InstallLocal(path string, opts InstallOptions) ([]domain.Skill
 	}
 	defer os.RemoveAll(tmp)
 
-	var out []domain.Skill
+	var staged []string
 	for i, r := range roots {
 		stage := filepath.Join(tmp, strconv.Itoa(i), filepath.Base(r))
 		if err := copyTree(r, stage); err != nil {
-			return out, fmt.Errorf("stage %s: %w", r, err)
+			return nil, fmt.Errorf("stage %s: %w", r, err)
 		}
-		sk, err := m.installSkillDir(stage, "")
-		if err != nil {
-			return out, fmt.Errorf("install %s: %w", r, err)
-		}
-		out = append(out, sk)
+		staged = append(staged, stage)
 	}
-	return out, nil
+	group := localGroup(abs, roots, filepath.Base(abs))
+	return m.installStaged(staged, packInfo{group: group, source: "local:" + abs}, opts)
 }

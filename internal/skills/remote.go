@@ -51,7 +51,8 @@ const (
 // InstallOptions mirrors the `skills` CLI flags we support.
 type InstallOptions struct {
 	Skill string // --skill <name>: install only this skill from a multi-skill source
-	All   bool   // --all: allow installing more than maxBulkInstall skills
+	All   bool   // --all: ignore the bulk-install cap
+	Split bool   // --split: keep skills separate instead of bundling them
 }
 
 var (
@@ -75,6 +76,8 @@ func ParseAddArgs(fields []string) (string, InstallOptions, error) {
 		switch {
 		case f == "":
 			continue
+		case f == "--split" || f == "--separate":
+			opts.Split = true
 		case f == "--skill" || f == "-s":
 			if i+1 >= len(fields) {
 				return "", opts, fmt.Errorf("%s needs a skill name", f)
@@ -405,7 +408,7 @@ func (m *Manager) installGitHub(ctx context.Context, c *remoteClient, g ghRef, o
 			dirs = append(dirs, path.Dir(e.Path))
 		}
 	}
-	picked, err := selectSkillDirs(dirs, g.Subpath, want, opts.All)
+	picked, err := selectSkillDirs(dirs, g.Subpath, want, opts.All, installLimit(opts))
 	if err != nil {
 		return nil, fmt.Errorf("%s/%s: %w", g.Owner, g.Repo, err)
 	}
@@ -416,7 +419,7 @@ func (m *Manager) installGitHub(ctx context.Context, c *remoteClient, g ghRef, o
 	}
 	defer os.RemoveAll(tmp)
 
-	var installed []domain.Skill
+	var staged []string
 	for i, d := range picked {
 		prefix := d + "/"
 		localName := path.Base(d)
@@ -435,7 +438,7 @@ func (m *Manager) installGitHub(ctx context.Context, c *remoteClient, g ghRef, o
 		}
 		sort.Strings(rels)
 		if len(rels) > maxRemoteFiles {
-			return installed, fmt.Errorf("skill %q has %d files (limit %d)", d, len(rels), maxRemoteFiles)
+			return nil, fmt.Errorf("skill %q has %d files (limit %d)", d, len(rels), maxRemoteFiles)
 		}
 		local := filepath.Join(tmp, fmt.Sprintf("%d", i), localName)
 		for _, p := range rels {
@@ -446,22 +449,18 @@ func (m *Manager) installGitHub(ctx context.Context, c *remoteClient, g ghRef, o
 			}
 			data, _, err := c.get(ctx, rawGitHubURL(g, ref, p), maxRemoteFileSz, githubHeaders(""))
 			if err != nil {
-				return installed, err
+				return nil, err
 			}
 			if err := writeSafe(local, strings.TrimPrefix(p, prefix), data, e.Mode == "100755"); err != nil {
-				return installed, err
+				return nil, err
 			}
 		}
-		sk, err := m.installSkillDir(local, "")
-		if err != nil {
-			return installed, err
-		}
-		installed = append(installed, sk)
+		staged = append(staged, local)
 	}
-	if len(installed) == 0 {
+	if len(staged) == 0 {
 		return nil, fmt.Errorf("%s/%s: nothing installed", g.Owner, g.Repo)
 	}
-	return installed, nil
+	return m.installStaged(staged, packInfo{group: repoGroup(g.Owner, g.Repo), source: "github:" + strings.ToLower(g.Owner+"/"+g.Repo)}, opts)
 }
 
 func rawGitHubURL(g ghRef, ref, p string) string {
@@ -520,27 +519,24 @@ func (m *Manager) installGitHubZip(ctx context.Context, c *remoteClient, g ghRef
 		}
 		dirs = append(dirs, filepath.ToSlash(rel))
 	}
-	picked, err := selectSkillDirs(dirs, g.Subpath, want, opts.All)
+	picked, err := selectSkillDirs(dirs, g.Subpath, want, opts.All, installLimit(opts))
 	if err != nil {
 		return nil, fmt.Errorf("%s/%s: %w", g.Owner, g.Repo, err)
 	}
-	var installed []domain.Skill
+	var staged []string
 	for _, d := range picked {
-		sk, err := m.installSkillDir(filepath.Join(root, filepath.FromSlash(d)), "")
-		if err != nil {
-			return installed, err
-		}
-		installed = append(installed, sk)
+		staged = append(staged, filepath.Join(root, filepath.FromSlash(d)))
 	}
-	if len(installed) == 0 {
-		return nil, fmt.Errorf("%s/%s: nothing installed", g.Owner, g.Repo)
-	}
-	return installed, nil
+	return m.installStaged(staged, packInfo{group: repoGroup(g.Owner, g.Repo), source: "github:" + strings.ToLower(g.Owner+"/"+g.Repo)}, opts)
 }
 
 // selectSkillDirs picks skill directories (repo-relative, slash-separated;
 // "." = repo root) matching the optional subpath and skill-name filters.
-func selectSkillDirs(dirs []string, subpath, name string, all bool) ([]string, error) {
+func selectSkillDirs(dirs []string, subpath, name string, all bool, limits ...int) ([]string, error) {
+	limit := maxBulkInstall
+	if len(limits) > 0 {
+		limit = limits[0]
+	}
 	uniq := map[string]bool{}
 	var list []string
 	for _, d := range dirs {
@@ -603,7 +599,7 @@ func selectSkillDirs(dirs []string, subpath, name string, all bool) ([]string, e
 		}
 		return nil, fmt.Errorf("no SKILL.md found")
 	}
-	if name == "" && len(top) > maxBulkInstall && !all {
+	if name == "" && len(top) > limit && !all {
 		return nil, fmt.Errorf("source contains %d skills — pick one with --skill <name> or pass --all", len(top))
 	}
 	return top, nil
@@ -680,7 +676,7 @@ func (m *Manager) installWellKnown(ctx context.Context, c *remoteClient, base *u
 		}
 		return nil, fmt.Errorf("no skill named %q in %s (available: %s)", want, idxURL, strings.Join(names, ", "))
 	}
-	if want == "" && len(picked) > maxBulkInstall && !opts.All {
+	if want == "" && len(picked) > installLimit(opts) && !opts.All {
 		return nil, fmt.Errorf("%s lists %d skills — pick one with --skill <name> or pass --all", idxURL, len(picked))
 	}
 
@@ -691,6 +687,7 @@ func (m *Manager) installWellKnown(ctx context.Context, c *remoteClient, base *u
 	defer os.RemoveAll(tmp)
 
 	var installed []domain.Skill
+	var staged []string
 	for n, i := range picked {
 		s := idx.Skills[i]
 		if sanitize(s.Name) == "" {
@@ -727,11 +724,15 @@ func (m *Manager) installWellKnown(ctx context.Context, c *remoteClient, base *u
 				return installed, err
 			}
 		}
-		sk, err := m.installSkillDir(local, "")
+		staged = append(staged, local)
+	}
+	if len(staged) > 0 {
+		host := strings.TrimPrefix(base.Hostname(), "www.")
+		got, err := m.installStaged(staged, packInfo{group: strings.ReplaceAll(host, ".", "-"), source: "wellknown:" + host}, opts)
 		if err != nil {
 			return installed, err
 		}
-		installed = append(installed, sk)
+		installed = append(installed, got...)
 	}
 	if len(installed) == 0 {
 		return nil, fmt.Errorf("%s: nothing installed", idxURL)
@@ -939,7 +940,7 @@ func (m *Manager) installSmithery(ctx context.Context, c *remoteClient, u *url.U
 			continue
 		}
 		seen[key] = true
-		o := InstallOptions{Skill: skillName, All: opts.All}
+		o := InstallOptions{Skill: skillName, All: opts.All, Split: opts.Split}
 		if sk, ok := tryGH(key, g, o); ok {
 			return sk, nil
 		}

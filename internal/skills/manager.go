@@ -47,6 +47,7 @@ func (m *Manager) List() ([]domain.Skill, error) {
 	return m.st.LoadSkills()
 }
 
+// Get returns a top-level skill; bundled children are resolved by Read etc.
 func (m *Manager) Get(name string) (domain.Skill, bool, error) {
 	list, err := m.List()
 	if err != nil {
@@ -61,8 +62,16 @@ func (m *Manager) Get(name string) (domain.Skill, bool, error) {
 	return domain.Skill{}, false, nil
 }
 
+// Remove deletes a skill, or one child of a bundle.
 func (m *Manager) Remove(name string) error {
-	return m.st.DeleteSkill(name)
+	sk, prefix, err := m.resolve(name)
+	if err != nil {
+		return err
+	}
+	if prefix != "" {
+		return m.removeChild(sk, filepath.Base(prefix))
+	}
+	return m.st.DeleteSkill(sk.Name)
 }
 
 func (m *Manager) syncPackage(name string) {
@@ -99,10 +108,10 @@ func (m *Manager) InstallMarkdownFile(mdPath, preferredName string) (domain.Skil
 	if err != nil {
 		return domain.Skill{}, err
 	}
-	fmName, fmDesc := parseFrontmatter(string(body))
+	doc := domain.ParseSkillMD(string(body))
 	name := preferredName
 	if name == "" {
-		name = fmName
+		name = doc.Name
 	}
 	if name == "" {
 		base := strings.TrimSuffix(filepath.Base(mdPath), filepath.Ext(mdPath))
@@ -111,28 +120,25 @@ func (m *Manager) InstallMarkdownFile(mdPath, preferredName string) (domain.Skil
 		}
 		name = base
 	}
-	name = sanitize(name)
-	content := string(body)
-	// CreateSkill formats frontmatter if missing description
-	path, err := m.st.CreateSkill(name, fmDesc, stripFrontmatterBody(content))
+	tmp, err := os.MkdirTemp("", "awaki-skill-md-*")
 	if err != nil {
-		_ = m.st.UpdateSkill(name, content)
-		path = filepath.Join(m.Dir(), name, "SKILL.md")
-		_ = os.WriteFile(path, body, 0o644)
+		return domain.Skill{}, err
 	}
-	m.syncPackage(name)
-	return domain.Skill{Name: name, Description: fmDesc, FilePath: path, Dir: filepath.Dir(path)}, nil
+	defer os.RemoveAll(tmp)
+	if err := os.WriteFile(filepath.Join(tmp, "SKILL.md"), body, 0o644); err != nil {
+		return domain.Skill{}, err
+	}
+	return m.installSkillDir(tmp, name)
 }
 
-// InstallZip extracts skill package(s). Accepted layouts:
-//
-//  1. Single skill at zip root: SKILL.md + optional references/scripts/assets
-//  2. Single skill in one folder: my-skill/SKILL.md + …
-//  3. Multiple skills: skills/foo/SKILL.md, skills/bar/SKILL.md
-//     or foo/SKILL.md and bar/SKILL.md as sibling folders
-//
-// preferredName applies only when exactly one skill is found.
-func (m *Manager) InstallZip(zipPath, preferredName string) ([]domain.Skill, error) {
+// InstallZip extracts skill package(s). Accepted layouts: SKILL.md at the zip
+// root, one skill folder, or many skill folders (which become one bundle).
+// preferredName names the skill, or the bundle when there are several.
+func (m *Manager) InstallZip(zipPath, preferredName string, opts ...InstallOptions) ([]domain.Skill, error) {
+	var o InstallOptions
+	if len(opts) > 0 {
+		o = opts[0]
+	}
 	tmp, err := os.MkdirTemp("", "awaki-skill-*")
 	if err != nil {
 		return nil, err
@@ -142,50 +148,46 @@ func (m *Manager) InstallZip(zipPath, preferredName string) ([]domain.Skill, err
 	if err := unzipTo(zipPath, tmp); err != nil {
 		return nil, err
 	}
-
 	roots := findAllSkillRoots(tmp)
 	if len(roots) == 0 {
 		return nil, fmt.Errorf("no SKILL.md found in zip — see /skills format help")
 	}
-
-	var out []domain.Skill
-	for _, root := range roots {
-		body, err := os.ReadFile(filepath.Join(root, "SKILL.md"))
-		if err != nil {
-			return out, err
-		}
-		fmName, fmDesc := parseFrontmatter(string(body))
-		name := fmName
+	if len(roots) == 1 {
+		root := roots[0]
+		doc := domain.ParseSkillMD(readSkillFile(root))
+		name := preferredName
 		if name == "" {
+			name = doc.Name
+		}
+		if name == "" && root != tmp {
 			name = filepath.Base(root)
 		}
-		if len(roots) == 1 && preferredName != "" {
-			name = preferredName
+		if sanitize(name) == "" {
+			return nil, fmt.Errorf("could not determine skill name for %s", root)
 		}
-		name = sanitize(name)
-		if name == "" || name == "skills" || name == "tmp" {
-			return out, fmt.Errorf("could not determine skill name for %s", root)
+		if preferredName == "" && !o.Split {
+			// May update a child of a bundle installed from the same pack.
+			src := "zip:" + sanitize(localGroup(tmp, roots, ""))
+			if b, _ := m.bundleBySource(src); b != "" {
+				return m.installStaged(roots, packInfo{group: b, source: src}, o)
+			}
 		}
-
-		dest := filepath.Join(m.Dir(), name)
-		_ = os.RemoveAll(dest)
-		if err := copyTree(root, dest); err != nil {
-			return out, err
+		sk, err := m.installSkillDir(root, name)
+		if err != nil {
+			return nil, err
 		}
-		content := string(body)
-		if _, err := m.st.CreateSkill(name, fmDesc, stripFrontmatterBody(content)); err != nil {
-			_ = m.st.UpdateSkill(name, content)
-			_ = copyTree(root, dest)
-			_ = os.WriteFile(filepath.Join(dest, "SKILL.md"), body, 0o644)
-		}
-		m.syncPackage(name)
-		sk, ok, _ := m.Get(name)
-		if !ok {
-			sk = domain.Skill{Name: name, Description: fmDesc, Dir: dest, FilePath: filepath.Join(dest, "SKILL.md")}
-		}
-		out = append(out, sk)
+		return []domain.Skill{sk}, nil
 	}
-	return out, nil
+	group := preferredName
+	if group == "" {
+		group = localGroup(tmp, roots, "")
+	}
+	return m.installStaged(roots, packInfo{group: group, source: "zip:" + sanitize(group)}, o)
+}
+
+func readSkillFile(dir string) string {
+	data, _ := os.ReadFile(filepath.Join(dir, "SKILL.md"))
+	return string(data)
 }
 
 // InstallMarkdown creates a Level-1 skill from fields.
@@ -205,12 +207,12 @@ func (m *Manager) InstallMarkdown(name, description, body string) (domain.Skill,
 }
 
 func (m *Manager) Tree(name string) (string, error) {
-	sk, ok, err := m.Get(name)
+	sk, prefix, err := m.resolve(name)
 	if err != nil {
 		return "", err
 	}
-	if !ok {
-		return "", fmt.Errorf("skill %q not found", name)
+	if prefix != "" {
+		sk.Dir = filepath.Join(sk.Dir, prefix)
 	}
 	var b strings.Builder
 	n := 0
@@ -228,7 +230,7 @@ func (m *Manager) Tree(name string) (string, error) {
 			fmt.Fprintf(&b, "%s (%d bytes)\n", rel, info.Size())
 		}
 		n++
-		if n >= 80 {
+		if n >= 400 {
 			b.WriteString("…\n")
 			return io.EOF
 		}
@@ -237,51 +239,57 @@ func (m *Manager) Tree(name string) (string, error) {
 	return b.String(), nil
 }
 
+// ReadFile reads a file inside a skill package. name may be a bundled child.
 func (m *Manager) ReadFile(name, rel string) (string, error) {
-	sk, ok, err := m.Get(name)
+	sk, prefix, err := m.resolve(name)
 	if err != nil {
 		return "", err
 	}
-	if !ok {
-		return "", fmt.Errorf("skill %q not found", name)
-	}
-	rel = filepath.Clean(rel)
+	rel = filepath.Clean(filepath.Join(prefix, rel))
 	if rel == ".." || strings.HasPrefix(rel, "../") || strings.HasPrefix(rel, "/") {
 		return "", fmt.Errorf("invalid path")
 	}
-	full := filepath.Join(sk.Dir, rel)
-	data, err := os.ReadFile(full)
+	data, err := os.ReadFile(filepath.Join(sk.Dir, rel))
 	if err != nil {
 		return "", err
 	}
 	if len(data) > 200_000 {
 		return string(data[:200_000]) + "\n…(truncated)", nil
 	}
+	if strings.EqualFold(filepath.Ext(rel), ".md") {
+		return expandSkillDir(string(data), ownerDir(sk, rel)), nil
+	}
 	return string(data), nil
 }
 
+// ScriptPath locates a script in a skill or bundled child.
 func (m *Manager) ScriptPath(skillName, script string) (string, error) {
-	sk, ok, err := m.Get(skillName)
+	path, _, err := m.scriptAndDir(skillName, script)
+	return path, err
+}
+
+// ScriptContext also returns the directory of the skill that owns the script.
+func (m *Manager) ScriptContext(skillName, script string) (path, dir string, err error) {
+	return m.scriptAndDir(skillName, script)
+}
+
+func (m *Manager) scriptAndDir(skillName, script string) (string, string, error) {
+	sk, prefix, err := m.resolve(skillName)
 	if err != nil {
-		return "", err
-	}
-	if !ok {
-		return "", fmt.Errorf("skill %q not found", skillName)
+		return "", "", err
 	}
 	script = filepath.Clean(script)
-	if strings.Contains(script, "..") {
-		return "", fmt.Errorf("invalid script path")
+	if strings.Contains(script, "..") || filepath.IsAbs(script) {
+		return "", "", fmt.Errorf("invalid script path")
 	}
-	candidates := []string{
-		filepath.Join(sk.Dir, "scripts", script),
-		filepath.Join(sk.Dir, script),
-	}
-	for _, c := range candidates {
+	base := filepath.Join(sk.Dir, prefix)
+	for _, c := range []string{filepath.Join(base, "scripts", script), filepath.Join(base, script)} {
 		if st, err := os.Stat(c); err == nil && !st.IsDir() {
-			return c, nil
+			rel, _ := filepath.Rel(sk.Dir, c)
+			return c, ownerDir(sk, rel), nil
 		}
 	}
-	return "", fmt.Errorf("script %q not found in skill %q", script, skillName)
+	return "", "", fmt.Errorf("script %q not found in skill %q", script, skillName)
 }
 
 func enrich(s domain.Skill) domain.Skill {
@@ -302,6 +310,12 @@ func enrich(s domain.Skill) domain.Skill {
 	}
 	if _, err := os.Stat(filepath.Join(s.Dir, ".disabled")); err == nil {
 		s.Disabled = true
+	}
+	if mf, ok := readManifest(s.Dir); ok {
+		s.Children = nil
+		for _, c := range mf.Children {
+			s.Children = append(s.Children, c.Name)
+		}
 	}
 	return s
 }
@@ -416,38 +430,6 @@ func sanitize(name string) string {
 }
 
 func parseFrontmatter(content string) (name, description string) {
-	if !strings.HasPrefix(content, "---") {
-		return "", ""
-	}
-	end := strings.Index(content[3:], "---")
-	if end < 0 {
-		return "", ""
-	}
-	block := content[3 : 3+end]
-	for _, line := range strings.Split(block, "\n") {
-		line = strings.TrimSpace(line)
-		if i := strings.Index(line, ":"); i > 0 {
-			k := strings.TrimSpace(line[:i])
-			v := strings.TrimSpace(line[i+1:])
-			v = strings.Trim(v, `"'`)
-			switch k {
-			case "name":
-				name = v
-			case "description":
-				description = v
-			}
-		}
-	}
-	return name, description
-}
-
-func stripFrontmatterBody(content string) string {
-	if !strings.HasPrefix(content, "---") {
-		return content
-	}
-	end := strings.Index(content[3:], "---")
-	if end < 0 {
-		return content
-	}
-	return strings.TrimSpace(content[3+end+3:])
+	d := domain.ParseSkillMD(content)
+	return d.Name, d.Description
 }

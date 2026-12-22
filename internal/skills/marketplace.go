@@ -234,46 +234,46 @@ func (m *Manager) installMarketPlugins(ctx context.Context, mk Marketplace, plug
 		plugins = fresh
 	}
 
-	var targets []string
 	installAll := pluginName == "*" || pluginName == "all" || pluginName == ""
 	matchedPlugin := false
+	var installed []domain.Skill
+	seen := map[string]bool{}
+	// Each plugin is one category, so it becomes its own bundle.
+	install := func(name string, targets []string) {
+		var uniq []string
+		for _, d := range targets {
+			if d == "" || seen[d] {
+				continue
+			}
+			if _, err := os.Stat(filepath.Join(d, "SKILL.md")); err != nil {
+				continue
+			}
+			seen[d] = true
+			uniq = append(uniq, d)
+		}
+		if len(uniq) == 0 {
+			return
+		}
+		pack := packInfo{group: name, source: "market:" + strings.ToLower(mk.Source+"#"+name)}
+		got, err := m.installStaged(uniq, pack, InstallOptions{})
+		if err != nil {
+			log.Warn().Err(err).Str("plugin", name).Msg("skills: plugin install failed")
+		}
+		installed = append(installed, got...)
+	}
 	for _, p := range plugins {
 		if !installAll && !strings.EqualFold(p.Name, pluginName) {
 			continue
 		}
 		matchedPlugin = true
-		targets = append(targets, resolvePluginSkillDirs(root, p)...)
+		install(p.Name, resolvePluginSkillDirs(root, p))
 	}
 	if !installAll && !matchedPlugin {
 		return nil, fmt.Errorf("plugin %q not found in marketplace %s", pluginName, mk.ID)
 	}
-	if len(targets) == 0 {
+	if len(installed) == 0 && len(seen) == 0 {
 		// Whole-repo fallback (marketplace with no usable plugin paths).
-		targets = findAllSkillRoots(root)
-	}
-
-	// Deduplicate while preserving order.
-	seen := map[string]bool{}
-	var uniq []string
-	for _, d := range targets {
-		if d == "" || seen[d] {
-			continue
-		}
-		seen[d] = true
-		uniq = append(uniq, d)
-	}
-
-	var installed []domain.Skill
-	for _, dir := range uniq {
-		if _, err := os.Stat(filepath.Join(dir, "SKILL.md")); err != nil {
-			continue
-		}
-		sk, err := m.installSkillDir(dir, "")
-		if err != nil {
-			log.Warn().Err(err).Str("dir", dir).Msg("skills: plugin skill install skipped")
-			continue
-		}
-		installed = append(installed, sk)
+		install(repoGroup(owner, repo), findAllSkillRoots(root))
 	}
 	if len(installed) == 0 {
 		return nil, fmt.Errorf("no skills installed from %s (plugin %q) — marketplace listed the plugin but no SKILL.md was found under its source path", mk.ID, pluginName)
@@ -334,35 +334,47 @@ func resolvePluginSkillDirs(root string, p Plugin) []string {
 	return out
 }
 
+// installSkillDir copies one package into the library and registers it.
+// root must not be inside the destination directory.
 func (m *Manager) installSkillDir(root, preferredName string) (domain.Skill, error) {
 	body, err := os.ReadFile(filepath.Join(root, "SKILL.md"))
 	if err != nil {
 		return domain.Skill{}, err
 	}
-	fmName, fmDesc := parseFrontmatter(string(body))
+	doc := domain.ParseSkillMD(string(body))
 	name := preferredName
 	if name == "" {
-		name = fmName
+		name = doc.Name
 	}
 	if name == "" {
 		name = filepath.Base(root)
 	}
 	name = sanitize(name)
+	if name == "" {
+		return domain.Skill{}, fmt.Errorf("could not determine skill name for %s", root)
+	}
+	desc := domain.SkillDescription(string(body), "")
+	content := domain.ComposeSkillMD(name, desc, string(body))
 	dest := filepath.Join(m.Dir(), name)
-	_ = os.RemoveAll(dest)
+	if err := os.RemoveAll(dest); err != nil {
+		return domain.Skill{}, err
+	}
 	if err := copyTree(root, dest); err != nil {
 		return domain.Skill{}, err
 	}
-	content := string(body)
-	if _, err := m.st.CreateSkill(name, fmDesc, stripFrontmatterBody(content)); err != nil {
-		_ = m.st.UpdateSkill(name, content)
-		_ = copyTree(root, dest)
-		_ = os.WriteFile(filepath.Join(dest, "SKILL.md"), body, 0o644)
+	_ = os.Remove(filepath.Join(dest, ".package_hash"))
+	if err := os.WriteFile(filepath.Join(dest, "SKILL.md"), []byte(content), 0o644); err != nil {
+		return domain.Skill{}, err
+	}
+	// The sqlite store upserts. File-based stores report "already exists"
+	// because the files are in place, which is fine.
+	if _, err := m.st.CreateSkill(name, desc, content); err != nil && !strings.Contains(err.Error(), "already exists") {
+		return domain.Skill{}, err
 	}
 	m.syncPackage(name)
 	sk, ok, _ := m.Get(name)
 	if !ok {
-		return domain.Skill{Name: name, Description: fmDesc, Dir: dest, FilePath: filepath.Join(dest, "SKILL.md")}, nil
+		return domain.Skill{}, fmt.Errorf("skill %q was not registered", name)
 	}
 	return sk, nil
 }

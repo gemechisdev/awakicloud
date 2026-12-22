@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/gemechischala/awaki/internal/accounts"
+	"github.com/gemechischala/awaki/internal/domain"
 	"github.com/gemechischala/awaki/internal/store"
 	"github.com/google/uuid"
 	"github.com/rs/zerolog/log"
@@ -405,6 +406,10 @@ func (s *Store) exportSkillRow(name, desc, body string, pkg []byte, hash string)
 			}
 		}
 		if need {
+			// Replace the tree so files removed from the package do not linger.
+			if _, err := zip.NewReader(bytes.NewReader(pkg), int64(len(pkg))); err == nil {
+				_ = os.RemoveAll(dir)
+			}
 			_ = extractSkillZip(pkg, dir)
 			if hash != "" {
 				_ = os.WriteFile(filepath.Join(dir, ".package_hash"), []byte(hash), 0o644)
@@ -412,6 +417,10 @@ func (s *Store) exportSkillRow(name, desc, body string, pkg []byte, hash string)
 		}
 	} else {
 		_ = os.WriteFile(mdPath, []byte(body), 0o644)
+	}
+	// Repairs rows saved with a broken block-scalar description (">-", "|").
+	if domain.BrokenDescription(desc) {
+		desc = domain.SkillDescription(body, desc)
 	}
 	if desc == "" {
 		desc = name
@@ -433,10 +442,8 @@ func (s *Store) CreateSkill(name, description, body string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	name = safeName(name)
-	content := body
-	if description != "" && !strings.Contains(body, "---") {
-		content = fmt.Sprintf("---\nname: %s\ndescription: %q\n---\n\n%s", name, description, body)
-	}
+	content := domain.ComposeSkillMD(name, description, body)
+	description = domain.SkillDescription(content, description)
 	dir := filepath.Join(s.skills, name)
 	_ = os.MkdirAll(dir, 0o755)
 	path := filepath.Join(dir, "SKILL.md")
@@ -475,8 +482,8 @@ func (s *Store) UpdateSkill(name, content string) error {
 		return err
 	}
 	res, err := s.db.Exec(
-		`UPDATE skills SET body=?, package_zip=?, package_hash=?, updated_at=? WHERE name=?`,
-		content, pkg, hash, now(), name,
+		`UPDATE skills SET description=COALESCE(NULLIF(?,''), description), body=?, package_zip=?, package_hash=?, updated_at=? WHERE name=?`,
+		domain.ParseSkillMD(content).Description, content, pkg, hash, now(), name,
 	)
 	if err != nil {
 		return err
@@ -507,8 +514,8 @@ func (s *Store) SyncSkillPackage(name string) (hash string, changed bool, err er
 	}
 	body, _ := os.ReadFile(filepath.Join(dir, "SKILL.md"))
 	_, err = s.db.Exec(
-		`UPDATE skills SET body=?, package_zip=?, package_hash=?, updated_at=? WHERE name=?`,
-		string(body), pkg, hash, now(), name,
+		`UPDATE skills SET description=COALESCE(NULLIF(?,''), description), body=?, package_zip=?, package_hash=?, updated_at=? WHERE name=?`,
+		domain.ParseSkillMD(string(body)).Description, string(body), pkg, hash, now(), name,
 	)
 	if err != nil {
 		return hash, false, err
@@ -556,7 +563,9 @@ func zipSkillDir(dir string) ([]byte, string, error) {
 			return nil
 		}
 		// Store paths as skill-relative (no top-level skill name folder in zip payload)
-		w, err := zw.Create(filepath.ToSlash(rel))
+		hdr := &zip.FileHeader{Name: filepath.ToSlash(rel), Method: zip.Deflate}
+		hdr.SetMode(info.Mode()) // keeps scripts executable after a restore
+		w, err := zw.CreateHeader(hdr)
 		if err != nil {
 			return err
 		}
@@ -601,7 +610,7 @@ func extractSkillZip(data []byte, dest string) error {
 		if err != nil {
 			return err
 		}
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
+		out, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644|(f.Mode()&0o111))
 		if err != nil {
 			rc.Close()
 			return err

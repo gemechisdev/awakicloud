@@ -23,6 +23,7 @@ type Skill struct {
 	HasScripts    bool
 	HasAssets     bool
 	Disabled      bool
+	Children      []string // names of bundled skills, for router skills
 }
 
 // Level returns 1 (instructions), 2 (+resources), or 3 (+scripts).
@@ -59,8 +60,9 @@ func FormatSkillsForPrompt(skills []Skill) string {
 		if s.Disabled {
 			continue
 		}
-		fmt.Fprintf(&b, "<skill name=%q description=%q location=%q level=%q />\n",
-			s.Name, s.Description, s.FilePath, s.LevelLabel())
+		// Name and description are all the model needs: skills are read by name.
+		fmt.Fprintf(&b, "<skill name=%q description=%q />\n",
+			s.Name, ClipText(strings.Join(strings.Fields(s.Description), " "), 500))
 	}
 	b.WriteString("</available_skills>")
 	return b.String()

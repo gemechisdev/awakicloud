@@ -2,10 +2,10 @@ package local
 
 import (
 	"fmt"
+	"github.com/gemechischala/awaki/internal/domain"
 	"github.com/gemechischala/awaki/internal/store"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 )
 
@@ -25,7 +25,7 @@ func (s *LocalStore) CreateSkill(name, description, body string) (string, error)
 		return "", err
 	}
 
-	content := formatSkillMd(name, description, body)
+	content := domain.ComposeSkillMD(safeName, description, body)
 	skillMd := filepath.Join(skillDir, "SKILL.md")
 	if err := os.WriteFile(skillMd, []byte(content), 0o644); err != nil {
 		return "", err
@@ -112,60 +112,8 @@ func loadSkillsFromDir(rootDir string) ([]store.Skill, error) {
 }
 
 func parseSkillFrontmatter(content string) (name, description string) {
-	if !strings.HasPrefix(content, "---") {
-		return "", ""
-	}
-	end := strings.Index(content[3:], "---")
-	if end < 0 {
-		return "", ""
-	}
-	block := content[3 : 3+end]
-
-	for _, line := range strings.Split(block, "\n") {
-		line = strings.TrimSpace(line)
-		if key, val, ok := splitSkillYAMLLine(line); ok {
-			switch key {
-			case "name":
-				name = val
-			case "description":
-				description = val
-			}
-		}
-	}
-	return name, description
-}
-
-func splitSkillYAMLLine(line string) (key, val string, ok bool) {
-	idx := strings.Index(line, ":")
-	if idx < 0 {
-		return "", "", false
-	}
-	key = strings.TrimSpace(line[:idx])
-	raw := strings.TrimSpace(line[idx+1:])
-	if len(raw) >= 2 && raw[0] == '"' && raw[len(raw)-1] == '"' {
-		if unq, err := strconv.Unquote(raw); err == nil {
-			return key, unq, true
-		}
-	}
-	if len(raw) >= 2 && raw[0] == '\'' && raw[len(raw)-1] == '\'' {
-		return key, raw[1 : len(raw)-1], true
-	}
-	return key, raw, true
-}
-
-func formatSkillMd(name, description, body string) string {
-	var b strings.Builder
-	b.WriteString("---\n")
-	b.WriteString(fmt.Sprintf("name: %s\n", name))
-	b.WriteString(fmt.Sprintf("description: %q\n", description))
-	b.WriteString("---\n\n")
-	if body != "" {
-		b.WriteString(body)
-		if !strings.HasSuffix(body, "\n") {
-			b.WriteByte('\n')
-		}
-	}
-	return b.String()
+	d := domain.ParseSkillMD(content)
+	return d.Name, domain.SkillDescription(content, d.Description)
 }
 
 func sanitizeSkillName(name string) string {

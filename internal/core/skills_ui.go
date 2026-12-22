@@ -36,7 +36,11 @@ func skillsRawArgs(msg channel.Message) string {
 const skillsUsage = "Usage:\n" +
 	"/skills — list installed skills\n" +
 	"/skills add <url-or-repo> [--skill name] — install from a URL\n" +
-	"/skills remove <name>\n\n" +
+	"/skills add <src> --split — keep a multi-skill source as separate skills\n" +
+	"/skills bundle auto [apply] — group skills by name prefix\n" +
+	"/skills bundle <name> <skill> <skill>… — group chosen skills\n" +
+	"/skills unbundle <name>\n" +
+	"/skills remove <name> — a skill or one bundled skill\n\n" +
 	"Sources:\n" +
 	"• owner/repo, owner/repo@skill\n" +
 	"• https://github.com/owner/repo/tree/main/skills/foo\n" +
@@ -78,6 +82,11 @@ func (e *Engine) cmdSkills(ctx context.Context, msg channel.Message) {
 		}
 		_ = msg.Reply.SendText(ctx, "Removed skill: "+fields[1])
 		e.cmdSkillsList(ctx, msg, 0)
+	case "bundle", "unbundle":
+		if e.requireAdmin(ctx, msg) {
+			return
+		}
+		e.cmdSkillsBundle(ctx, msg, fields)
 	case "market", "marketplace":
 		e.cmdSkillMarket(ctx, msg)
 	case "help", "?":
@@ -127,6 +136,40 @@ func (e *Engine) installSkillsFromSource(ctx context.Context, msg channel.Messag
 	}
 	_ = msg.Reply.SendText(ctx, b.String())
 	e.cmdSkillsList(ctx, msg, 0)
+}
+
+// cmdSkillsBundle implements `/skills bundle …` and `/skills unbundle …`.
+func (e *Engine) cmdSkillsBundle(ctx context.Context, msg channel.Message, fields []string) {
+	mgr := e.skillMgr()
+	if mgr == nil {
+		_ = msg.Reply.SendText(ctx, "Skills not available.")
+		return
+	}
+	var out string
+	var err error
+	switch {
+	case strings.EqualFold(fields[0], "unbundle") && len(fields) == 2:
+		var list []string
+		got, uerr := mgr.Unbundle(fields[1])
+		for _, s := range got {
+			list = append(list, s.Name)
+		}
+		out, err = "Unbundled: "+strings.Join(list, ", "), uerr
+	case strings.EqualFold(fields[0], "bundle") && len(fields) >= 2 && fields[1] == "auto":
+		out, err = mgr.AutoBundleReport(len(fields) > 2 && fields[2] == "apply")
+		if err == nil && len(fields) == 2 {
+			out += "\nRun /skills bundle auto apply to do it."
+		}
+	case strings.EqualFold(fields[0], "bundle") && len(fields) >= 3:
+		sk, berr := mgr.Bundle(fields[1], fields[2:], "")
+		out, err = fmt.Sprintf("✅ %s: %s", sk.Name, strings.Join(sk.Children, ", ")), berr
+	default:
+		out = skillsUsage
+	}
+	if err != nil {
+		out = "Failed: " + err.Error()
+	}
+	_ = msg.Reply.SendText(ctx, out)
 }
 
 func (e *Engine) cmdSkillsList(ctx context.Context, msg channel.Message, page int) {
@@ -211,6 +254,9 @@ func (e *Engine) cmdSkillDetail(ctx context.Context, msg channel.Message, name s
 	tree, _ := mgr.Tree(name)
 	var b strings.Builder
 	desc := truncateUI(sk.Description, 400)
+	if len(sk.Children) > 0 {
+		desc += fmt.Sprintf("\n\nBundled (%d): %s", len(sk.Children), truncateUI(strings.Join(sk.Children, ", "), 800))
+	}
 	fmt.Fprintf(&b, "📦 %s\nLevel: %s\n%s\n\nPath: %s\n", sk.Name, sk.LevelLabel(), desc, sk.Dir)
 	if tree != "" {
 		tree = truncateUI(tree, 1800)
